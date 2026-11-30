@@ -1,0 +1,212 @@
+/**
+ * AI LabelKit - GmailService.gs
+ * Safe wrapper around Google Apps Script Advanced Gmail Service (Gmail API v1).
+ * Operates strictly on individual Gmail Message IDs and Gmail Label IDs.
+ * Enforces structural safety invariants:
+ * - Never deletes/trashes messages
+ * - Never sends or forwards emails
+ * - Never adds INBOX back (cannot un-archive)
+ * - Never removes user labels (removeLabelIds restricted strictly to UNREAD / INBOX)
+ */
+
+var GmailService = (function () {
+  var ALLOWED_REMOVE_LABEL_IDS = ['UNREAD', 'INBOX'];
+  var FORBIDDEN_ADD_LABEL_IDS = ['INBOX', 'TRASH', 'SPAM', 'SENT', 'DRAFT'];
+
+  function getProfile() {
+    return Gmail.Users.getProfile('me');
+  }
+
+  function listLabels() {
+    var resp = Gmail.Users.Labels.list('me');
+    return (resp && Array.isArray(resp.labels)) ? resp.labels : [];
+  }
+
+  function createLabel(name) {
+    var cleanName = String(name || '').trim();
+    if (!cleanName) {
+      throw new Error('Label name cannot be empty.');
+    }
+    return Gmail.Users.Labels.create(
+      {
+        name: cleanName,
+        labelListVisibility: 'labelShow',
+        messageListVisibility: 'show'
+      },
+      'me'
+    );
+  }
+
+  function updateLabelName(labelId, newName) {
+    var cleanName = String(newName || '').trim();
+    if (!labelId || !cleanName) {
+      throw new Error('Label ID and new name are required.');
+    }
+    return Gmail.Users.Labels.patch({ name: cleanName }, 'me', String(labelId));
+  }
+
+  /**
+   * Lists incremental mailbox history (messageAdded events) since startHistoryId.
+   * Returns { expired: true } when Gmail returns 404 for an expired/invalid historyId.
+   */
+  function listHistory(startHistoryId) {
+    var addedMessageIds = [];
+    var seen = {};
+    var pageToken = null;
+    var latestHistoryId = String(startHistoryId || '');
+    var pages = 0;
+
+    try {
+      do {
+        var opts = {
+          startHistoryId: String(startHistoryId),
+          historyTypes: ['messageAdded'],
+          maxResults: 100
+        };
+        if (pageToken) {
+          opts.pageToken = pageToken;
+        }
+        var resp = Gmail.Users.History.list('me', opts);
+        if (resp && resp.historyId) {
+          latestHistoryId = String(resp.historyId);
+        }
+        if (resp && Array.isArray(resp.history)) {
+          for (var i = 0; i < resp.history.length; i++) {
+            var h = resp.history[i];
+            if (h && Array.isArray(h.messagesAdded)) {
+              for (var j = 0; j < h.messagesAdded.length; j++) {
+                var item = h.messagesAdded[j];
+                var msg = item && item.message;
+                if (msg && msg.id && !seen[msg.id]) {
+                  seen[msg.id] = true;
+                  addedMessageIds.push(msg.id);
+                }
+              }
+            }
+          }
+        }
+        pageToken = resp && resp.nextPageToken ? resp.nextPageToken : null;
+        pages++;
+      } while (pageToken && pages < 5);
+
+      return {
+        expired: false,
+        historyId: latestHistoryId,
+        messageIds: addedMessageIds
+      };
+    } catch (e) {
+      var msgText = String(e && e.message ? e.message : e);
+      if (msgText.indexOf('404') !== -1 || /notFound|historyId/i.test(msgText)) {
+        return { expired: true, historyId: '', messageIds: [] };
+      }
+      throw e;
+    }
+  }
+
+  function listMessages(query, maxResults, pageToken) {
+    var opts = {
+      q: String(query || '').trim(),
+      maxResults: Math.min(Math.max(parseInt(maxResults, 10) || 20, 1), 100)
+    };
+    if (pageToken) {
+      opts.pageToken = pageToken;
+    }
+    var resp = Gmail.Users.Messages.list('me', opts);
+    return {
+      messages: (resp && Array.isArray(resp.messages)) ? resp.messages : [],
+      nextPageToken: (resp && resp.nextPageToken) ? resp.nextPageToken : '',
+      resultSizeEstimate: (resp && typeof resp.resultSizeEstimate === 'number') ? resp.resultSizeEstimate : 0
+    };
+  }
+
+  function getMessage(messageId, format) {
+    return Gmail.Users.Messages.get('me', String(messageId), { format: format || 'full' });
+  }
+
+  /**
+   * Fetches only the immediately preceding message's brief snippet in the same thread
+   * for short low-context replies (when explicitly enabled). Never loads full thread history.
+   */
+  function getThreadMinimalContext(threadId, currentMessageId) {
+    if (!threadId) return '';
+    try {
+      var thread = Gmail.Users.Threads.get('me', String(threadId), { format: 'metadata', metadataHeaders: ['From', 'Subject'] });
+      if (!thread || !Array.isArray(thread.messages) || thread.messages.length < 2) {
+        return '';
+      }
+      var idx = -1;
+      for (var i = 0; i < thread.messages.length; i++) {
+        if (thread.messages[i].id === currentMessageId) {
+          idx = i;
+          break;
+        }
+      }
+      var prev = idx > 0 ? thread.messages[idx - 1] : thread.messages[thread.messages.length - 2];
+      if (!prev || prev.id === currentMessageId) return '';
+      var headers = (prev.payload && prev.payload.headers) || [];
+      var prevFrom = MailPreprocessor.getHeader(headers, 'From');
+      var prevSubj = MailPreprocessor.getHeader(headers, 'Subject');
+      var snippet = String(prev.snippet || '').slice(0, 300);
+      return ('PrevFrom: ' + prevFrom + ' | PrevSubject: ' + prevSubj + ' | Snippet: ' + snippet).slice(0, 450);
+    } catch (e) {
+      return '';
+    }
+  }
+
+  /**
+   * Safely modifies a single Gmail message by exact Message ID.
+   * Strictly enforces:
+   * - addLabelIds cannot include INBOX, TRASH, SPAM, SENT, DRAFT
+   * - removeLabelIds can ONLY include UNREAD or INBOX (never removes user labels!)
+   */
+  function modifyMessage(messageId, addLabelIds, removeLabelIds) {
+    var safeAdd = [];
+    var safeRemove = [];
+
+    if (Array.isArray(addLabelIds)) {
+      for (var i = 0; i < addLabelIds.length; i++) {
+        var id = String(addLabelIds[i] || '').trim();
+        if (id && FORBIDDEN_ADD_LABEL_IDS.indexOf(id) === -1 && safeAdd.indexOf(id) === -1) {
+          safeAdd.push(id);
+        }
+      }
+    }
+
+    if (Array.isArray(removeLabelIds)) {
+      for (var j = 0; j < removeLabelIds.length; j++) {
+        var rid = String(removeLabelIds[j] || '').trim();
+        if (rid && ALLOWED_REMOVE_LABEL_IDS.indexOf(rid) !== -1 && safeRemove.indexOf(rid) === -1) {
+          safeRemove.push(rid);
+        }
+      }
+    }
+
+    if (safeAdd.length === 0 && safeRemove.length === 0) {
+      return { modified: false, addLabelIds: [], removeLabelIds: [] };
+    }
+
+    var body = {};
+    if (safeAdd.length > 0) body.addLabelIds = safeAdd;
+    if (safeRemove.length > 0) body.removeLabelIds = safeRemove;
+
+    var updated = Gmail.Users.Messages.modify(body, 'me', String(messageId));
+    return {
+      modified: true,
+      addLabelIds: safeAdd,
+      removeLabelIds: safeRemove,
+      message: updated
+    };
+  }
+
+  return {
+    getProfile: getProfile,
+    listLabels: listLabels,
+    createLabel: createLabel,
+    updateLabelName: updateLabelName,
+    listHistory: listHistory,
+    listMessages: listMessages,
+    getMessage: getMessage,
+    getThreadMinimalContext: getThreadMinimalContext,
+    modifyMessage: modifyMessage
+  };
+})();

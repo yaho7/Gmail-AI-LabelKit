@@ -1,0 +1,79 @@
+{
+  "timeZone": "Etc/UTC",
+  "dependencies": {
+    "enabledAdvancedServices": [
+      {
+        "userSymbol": "Gmail",
+        "version": "v1",
+        "serviceId": "gmail"
+      }
+    ]
+  },
+  "exceptionLogging": "STACKDRIVER",
+  "runtimeVersion": "V8",
+  "oauthScopes": [
+    "https://www.googleapis.com/auth/gmail.addons.execute",
+    "https://www.googleapis.com/auth/gmail.addons.current.message.metadata",
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/script.external_request",
+    "https://www.googleapis.com/auth/script.scriptapp",
+    "https://www.googleapis.com/auth/script.locale"
+  ],
+  "urlFetchWhitelist": [
+    "https://api.openai.com/",
+    "https://api.deepseek.com/",
+    "https://generativelanguage.googleapis.com/",
+    "https://openrouter.ai/",
+    "https://api.siliconflow.cn/",
+    "https://dashscope.aliyuncs.com/",
+    "https://api.groq.com/",
+    "https://api.mistral.ai/",
+    "https://api.together.xyz/",
+    "https://api.fireworks.ai/",
+    "https://api.x.ai/",
+    "https://api.moonshot.cn/",
+    "https://open.bigmodel.cn/",
+    "https://api.perplexity.ai/"
+  ],
+  "addOns": {
+    "common": {
+      "name": "AI LabelKit",
+      "logoUrl": "https://www.gstatic.com/images/icons/material/system/1x/label_black_48dp.png",
+      "useLocaleFromApp": true,
+      "layoutProperties": {
+        "primaryColor": "#1A73E8",
+        "secondaryColor": "#185ABC"
+      },
+      "homepageTrigger": {
+        "runFunction": "onGmailHomepage",
+        "enabled": true
+      },
+      "universalActions": [
+        {
+          "label": "Home / 首页",
+          "runFunction": "onUniversalHomeAction"
+        },
+        {
+          "label": "Labels / 标签管理",
+          "runFunction": "onUniversalLabelsAction"
+        },
+        {
+          "label": "Settings / 设置",
+          "runFunction": "onUniversalSettingsAction"
+        }
+      ]
+    },
+    "gmail": {
+      "homepageTrigger": {
+        "runFunction": "onGmailHomepage",
+        "enabled": true
+      },
+      "contextualTriggers": [
+        {
+          "unconditional": {},
+          "onTriggerFunction": "onGmailMessageOpen"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,19 @@
+# Local / clasp credentials
+.clasprc.json
+.clasp.json
+
+# Secrets & local env
+.env
+.env.*
+*.local.json
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Node / test artifacts
+node_modules/
+coverage/
+*.log
