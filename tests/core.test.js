@@ -5,7 +5,6 @@ const { createGasEnv } = require('./helpers/gasMock');
 function setupInitializedEnv(extraOpts = {}) {
   const env = createGasEnv(extraOpts);
   const { ctx } = env;
-  ctx.Security.setPrimaryApiKey('sk-test-1234567890abcdef');
   ctx.ConfigManager.saveConfig({
     enabled: true,
     checkIntervalHours: 1,
@@ -17,6 +16,8 @@ function setupInitializedEnv(extraOpts = {}) {
       useJsonMode: true
     }
   });
+  ctx.Security.setPrimaryApiKey('sk-test-1234567890abcdef', 'https://api.openai.com/v1');
+  ctx.ConfigManager.recordAiDataConsent(true, 'api.openai.com');
   const plan = ctx.LabelManager.buildInitializationPlan('hybrid', extraOpts.namingStyle || 'zh', extraOpts.language || 'zh-CN');
   ctx.LabelManager.applyInitializationPlan(plan, 'ALL', []);
   ctx.Scheduler.initializeBaseline();

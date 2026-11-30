@@ -47,26 +47,30 @@ var GmailService = (function () {
 
   /**
    * Lists incremental mailbox history (messageAdded events) since startHistoryId.
-   * Returns { expired: true } when Gmail returns 404 for an expired/invalid historyId.
+   * Supports resumable pagination via options.startPageToken & options.maxPages.
+   * Returns { expired, complete, historyId, nextPageToken, messageIds }.
+   * Callers MUST NOT commit historyId while complete === false!
    */
-  function listHistory(startHistoryId) {
+  function listHistory(startHistoryId, options) {
+    var optsIn = options || {};
+    var maxPages = Math.max(1, parseInt(optsIn.maxPages, 10) || 5);
+    var pageToken = optsIn.startPageToken || null;
     var addedMessageIds = [];
     var seen = {};
-    var pageToken = null;
-    var latestHistoryId = String(startHistoryId || '');
+    var latestHistoryId = String(optsIn.pendingCommitHistoryId || startHistoryId || '');
     var pages = 0;
 
     try {
       do {
-        var opts = {
+        var reqOpts = {
           startHistoryId: String(startHistoryId),
           historyTypes: ['messageAdded'],
           maxResults: 100
         };
         if (pageToken) {
-          opts.pageToken = pageToken;
+          reqOpts.pageToken = pageToken;
         }
-        var resp = Gmail.Users.History.list('me', opts);
+        var resp = Gmail.Users.History.list('me', reqOpts);
         if (resp && resp.historyId) {
           latestHistoryId = String(resp.historyId);
         }
@@ -85,19 +89,27 @@ var GmailService = (function () {
             }
           }
         }
-        pageToken = resp && resp.nextPageToken ? resp.nextPageToken : null;
+        pageToken = (resp && resp.nextPageToken) ? String(resp.nextPageToken) : null;
         pages++;
-      } while (pageToken && pages < 5);
+      } while (pageToken && pages < maxPages);
 
       return {
         expired: false,
+        complete: !pageToken,
         historyId: latestHistoryId,
+        nextPageToken: pageToken || '',
         messageIds: addedMessageIds
       };
     } catch (e) {
       var msgText = String(e && e.message ? e.message : e);
       if (msgText.indexOf('404') !== -1 || /notFound|historyId/i.test(msgText)) {
-        return { expired: true, historyId: '', messageIds: [] };
+        return {
+          expired: true,
+          complete: true,
+          historyId: '',
+          nextPageToken: '',
+          messageIds: []
+        };
       }
       throw e;
     }
@@ -123,10 +135,6 @@ var GmailService = (function () {
     return Gmail.Users.Messages.get('me', String(messageId), { format: format || 'full' });
   }
 
-  /**
-   * Fetches only the immediately preceding message's brief snippet in the same thread
-   * for short low-context replies (when explicitly enabled). Never loads full thread history.
-   */
   function getThreadMinimalContext(threadId, currentMessageId) {
     if (!threadId) return '';
     try {
@@ -153,12 +161,6 @@ var GmailService = (function () {
     }
   }
 
-  /**
-   * Safely modifies a single Gmail message by exact Message ID.
-   * Strictly enforces:
-   * - addLabelIds cannot include INBOX, TRASH, SPAM, SENT, DRAFT
-   * - removeLabelIds can ONLY include UNREAD or INBOX (never removes user labels!)
-   */
   function modifyMessage(messageId, addLabelIds, removeLabelIds) {
     var safeAdd = [];
     var safeRemove = [];

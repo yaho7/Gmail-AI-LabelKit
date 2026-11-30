@@ -34,6 +34,7 @@
 2. 在编辑器中依次创建以下 `.gs` 文件，并将本仓库 `src/` 目录下对应文件内容复制进去：
    - `Code.gs`
    - `I18n.gs`
+   - `UITheme.gs`
    - `HomeUI.gs`
    - `LabelsUI.gs`
    - `SettingsUI.gs`

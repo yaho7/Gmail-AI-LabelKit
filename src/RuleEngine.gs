@@ -221,10 +221,12 @@ var RuleEngine = (function () {
       }
     }
 
-    // Optional AI/NeedsReview label when uncertain and no labels matched
+    var effectiveDryRun = opts.dryRun !== undefined ? Boolean(opts.dryRun) : Boolean(config.dryRun);
+
+    // Optional AI/NeedsReview label when uncertain and no labels matched (NEVER create labels in dry-run!)
     if (classification.uncertain === true && matchedConfigs.length === 0 && config.addNeedsReviewLabel === true) {
       var reviewLabelId = labelContext.needsReviewLabelId;
-      if (!reviewLabelId && !config.dryRun) {
+      if (!reviewLabelId && !effectiveDryRun) {
         var ensured = LabelManager.ensureInternalLabel(config.needsReviewLabelName || 'AI/NeedsReview');
         reviewLabelId = ensured && ensured.id ? ensured.id : '';
       }
@@ -246,9 +248,12 @@ var RuleEngine = (function () {
       }
     }
 
-    // Mandatory safety protections (Section 9)
+    // Mandatory safety protections (Section 9 + Strict AI Output Validation)
     var protectionReasons = [];
     if (opts.isBatch) protectionReasons.push('batch_mode_label_only');
+    if (aiOutcome.validSchema === false) protectionReasons.push('invalid_ai_schema');
+    if (aiOutcome.unknownLabelIds && aiOutcome.unknownLabelIds.length > 0) protectionReasons.push('unknown_label_id_dropped');
+    if (classification.forceLabelOnly === true) protectionReasons.push('force_label_only');
     if (classification.uncertain === true) protectionReasons.push('uncertain_classification');
     if (classification.requires_action === true) protectionReasons.push('requires_action');
     if (classification.requires_reply === true) protectionReasons.push('requires_reply');

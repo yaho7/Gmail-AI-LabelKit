@@ -11,8 +11,11 @@ var AppLogger = (function () {
     if (!str) return '';
     var s = String(str);
     s = s.replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, 'Bearer [REDACTED]');
-    s = s.replace(/\bsk-[A-Za-z0-9_\-]{8,}\b/g, 'sk-[REDACTED]');
+    s = s.replace(/\bsk-(?:or-v1-)?[A-Za-z0-9_\-]{8,}\b/g, 'sk-[REDACTED]');
+    s = s.replace(/\bgsk_[A-Za-z0-9_\-]{8,}\b/g, 'gsk_[REDACTED]');
     s = s.replace(/\bAIza[A-Za-z0-9_\-]{12,}\b/g, 'AIza[REDACTED]');
+    s = s.replace(/\bghp_[A-Za-z0-9]{12,}\b/g, 'ghp_[REDACTED]');
+    s = s.replace(/(x-api-key|api[_-]?key|access[_-]?token|authorization|token)(\s*[:=]\s*)[^\s&"',;)}\]]+/gi, '$1$2[REDACTED]');
     return s.slice(0, maxLen || 240);
   }
 
@@ -52,6 +55,9 @@ var AppLogger = (function () {
       outcome: sanitizeText(entry.outcome || '', 60),
       labelNames: Array.isArray(entry.labelNames) ? entry.labelNames.slice(0, 8) : [],
       skipReason: sanitizeText(entry.skipReason || '', 80),
+      reason: sanitizeText(entry.reason || '', 120),
+      requiresAction: Boolean(entry.requiresAction),
+      requiresReply: Boolean(entry.requiresReply),
       apiStatus: entry.apiStatus ? String(entry.apiStatus) : '',
       tokens: typeof entry.tokens === 'number' ? entry.tokens : null,
       usageSource: entry.usageSource || '',
@@ -87,6 +93,17 @@ var AppLogger = (function () {
     return list.slice(-n).reverse();
   }
 
+  function getLatestLogForMessage(messageId) {
+    if (!messageId) return null;
+    var list = readLogsRaw();
+    for (var i = list.length - 1; i >= 0; i--) {
+      if (list[i] && list[i].messageId === messageId && list[i].event === 'message_classified') {
+        return list[i];
+      }
+    }
+    return null;
+  }
+
   function clearLogs() {
     StateManager.deleteChunkedJson(LOGS_KEY);
   }
@@ -97,6 +114,7 @@ var AppLogger = (function () {
     warn: warn,
     error: error,
     getRecentLogs: getRecentLogs,
+    getLatestLogForMessage: getLatestLogForMessage,
     clearLogs: clearLogs,
     sanitizeText: sanitizeText
   };

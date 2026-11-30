@@ -1,19 +1,22 @@
 /**
  * AI LabelKit - StateManager.gs
  * Chunked UserProperties storage respecting Google Apps Script limits
- * (9 KB per property value, 500 KB total per property store), plus dedup,
- * pending buffer queue, retry queue, and batch job state.
+ * (9 KB per property value, 500 KB total per property store), plus:
+ * - History API pagination resume state (cursor only advances after persistence)
+ * - Backpressure-safe pending & retry queues (never silently drops emails)
+ * - Dedup store, batch queue state, and full user-data wipe
  */
 
 var StateManager = (function () {
   var CHUNK_SIZE = 7000; // Safe margin under 9 KB UTF-8 limit
   var MAX_PROCESSED_IDS = 1200;
   var PROCESSED_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
-  var MAX_PENDING_ITEMS = 200;
-  var MAX_RETRY_ITEMS = 100;
+  var MAX_PENDING_ITEMS = 500;
+  var MAX_RETRY_ITEMS = 200;
 
   var KEYS = {
     LAST_HISTORY_ID: 'ALK_STATE_LAST_HISTORY_ID',
+    HISTORY_RESUME: 'ALK_STATE_HISTORY_RESUME',
     INITIALIZED: 'ALK_STATE_INITIALIZED',
     INITIALIZED_AT: 'ALK_STATE_INITIALIZED_AT',
     LAST_RUN: 'ALK_STATE_LAST_RUN',
@@ -76,6 +79,8 @@ var StateManager = (function () {
     }
   }
 
+  // --- History Cursor & Pagination Resume State ---
+
   function getLastHistoryId() {
     return getProps().getProperty(KEYS.LAST_HISTORY_ID) || '';
   }
@@ -84,6 +89,33 @@ var StateManager = (function () {
     if (historyId) {
       getProps().setProperty(KEYS.LAST_HISTORY_ID, String(historyId));
     }
+  }
+
+  function getHistoryResumeState() {
+    var raw = getProps().getProperty(KEYS.HISTORY_RESUME);
+    if (!raw) return null;
+    try {
+      var parsed = JSON.parse(raw);
+      return (parsed && parsed.startHistoryId && parsed.nextPageToken) ? parsed : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function setHistoryResumeState(resumeObj) {
+    if (!resumeObj || !resumeObj.nextPageToken) {
+      getProps().deleteProperty(KEYS.HISTORY_RESUME);
+      return;
+    }
+    getProps().setProperty(KEYS.HISTORY_RESUME, JSON.stringify({
+      startHistoryId: String(resumeObj.startHistoryId || ''),
+      nextPageToken: String(resumeObj.nextPageToken || ''),
+      pendingCommitHistoryId: String(resumeObj.pendingCommitHistoryId || '')
+    }));
+  }
+
+  function clearHistoryResumeState() {
+    getProps().deleteProperty(KEYS.HISTORY_RESUME);
   }
 
   function isInitialized() {
@@ -99,6 +131,7 @@ var StateManager = (function () {
       toSet[KEYS.LAST_HISTORY_ID] = String(historyId);
     }
     props.setProperties(toSet, false);
+    clearHistoryResumeState();
   }
 
   function getInitializedAt() {
@@ -172,7 +205,7 @@ var StateManager = (function () {
     return pruned;
   }
 
-  // --- Pending Buffer Queue (60s native-filter buffer) ---
+  // --- Backpressure-Safe Pending Queue (NEVER silently drops items!) ---
 
   function getPendingQueue() {
     var list = readChunkedJson(KEYS.PENDING_QUEUE, []);
@@ -180,18 +213,65 @@ var StateManager = (function () {
   }
 
   function setPendingQueue(list) {
-    var safe = Array.isArray(list) ? list.slice(-MAX_PENDING_ITEMS) : [];
+    var safe = Array.isArray(list) ? list : [];
     writeChunkedJson(KEYS.PENDING_QUEUE, safe);
   }
 
-  function enqueuePendingMessage(messageId, firstSeenMs) {
-    if (!messageId) return;
+  /**
+   * Enqueues one or more message IDs without silently dropping existing entries.
+   * Returns { allPersisted: boolean, addedCount, overflowCount, size } so callers
+   * know whether it is safe to advance the Gmail historyId cursor.
+   */
+  function enqueuePendingMessages(messageIds, firstSeenMs, options) {
+    var ids = Array.isArray(messageIds) ? messageIds : (messageIds ? [messageIds] : []);
+    var maxItems = (options && options.maxItems) || MAX_PENDING_ITEMS;
+    var notBeforeMs = (options && options.notBeforeMs) || 0;
     var queue = getPendingQueue();
+    var existing = {};
     for (var i = 0; i < queue.length; i++) {
-      if (queue[i].messageId === messageId) return;
+      existing[queue[i].messageId] = i;
     }
-    queue.push({ messageId: messageId, firstSeenMs: firstSeenMs || Date.now() });
-    setPendingQueue(queue);
+
+    var addedCount = 0;
+    var overflowCount = 0;
+    var ts = firstSeenMs || Date.now();
+
+    for (var j = 0; j < ids.length; j++) {
+      var mid = String(ids[j] || '').trim();
+      if (!mid) continue;
+      if (Object.prototype.hasOwnProperty.call(existing, mid)) {
+        if (notBeforeMs > 0) {
+          queue[existing[mid]].notBeforeMs = Math.max(queue[existing[mid]].notBeforeMs || 0, notBeforeMs);
+        }
+        continue;
+      }
+      if (queue.length >= maxItems) {
+        overflowCount++;
+        continue;
+      }
+      existing[mid] = queue.length;
+      queue.push({
+        messageId: mid,
+        firstSeenMs: ts,
+        notBeforeMs: notBeforeMs
+      });
+      addedCount++;
+    }
+
+    if (addedCount > 0 || notBeforeMs > 0) {
+      setPendingQueue(queue);
+    }
+
+    return {
+      allPersisted: overflowCount === 0,
+      addedCount: addedCount,
+      overflowCount: overflowCount,
+      size: queue.length
+    };
+  }
+
+  function enqueuePendingMessage(messageId, firstSeenMs, options) {
+    return enqueuePendingMessages([messageId], firstSeenMs, options);
   }
 
   function removePendingMessage(messageId) {
@@ -202,7 +282,19 @@ var StateManager = (function () {
     }
   }
 
-  // --- Retry Queue (transient API failure retry) ---
+  function getDuePendingIds(nowMs) {
+    var ts = nowMs || Date.now();
+    var queue = getPendingQueue();
+    var out = [];
+    for (var i = 0; i < queue.length; i++) {
+      if ((queue[i].notBeforeMs || 0) <= ts) {
+        out.push(queue[i].messageId);
+      }
+    }
+    return out;
+  }
+
+  // --- Backpressure-Safe Retry Queue (NEVER silently drops items!) ---
 
   function getRetryQueue() {
     var list = readChunkedJson(KEYS.RETRY_QUEUE, []);
@@ -210,12 +302,14 @@ var StateManager = (function () {
   }
 
   function setRetryQueue(list) {
-    var safe = Array.isArray(list) ? list.slice(-MAX_RETRY_ITEMS) : [];
+    var safe = Array.isArray(list) ? list : [];
     writeChunkedJson(KEYS.RETRY_QUEUE, safe);
   }
 
-  function scheduleRetry(messageId, errorMessage, nowMs) {
+  function scheduleRetry(messageId, errorMessage, nowMs, options) {
     var ts = nowMs || Date.now();
+    var maxItems = (options && options.maxItems) || MAX_RETRY_ITEMS;
+    var customDelayMs = (options && options.delayMs) || 0;
     var queue = getRetryQueue();
     var maxAttempts = 3;
     var backoffMs = [5 * 60 * 1000, 30 * 60 * 1000, 60 * 60 * 1000];
@@ -226,24 +320,29 @@ var StateManager = (function () {
         if (nextAttempts > maxAttempts) {
           queue.splice(i, 1);
           setRetryQueue(queue);
-          return { scheduled: false, exhausted: true, attempts: nextAttempts - 1 };
+          return { scheduled: false, exhausted: true, queueFull: false, attempts: nextAttempts - 1 };
         }
         queue[i].attempts = nextAttempts;
-        queue[i].nextRetryMs = ts + backoffMs[Math.min(nextAttempts - 1, backoffMs.length - 1)];
+        queue[i].nextRetryMs = ts + (customDelayMs || backoffMs[Math.min(nextAttempts - 1, backoffMs.length - 1)]);
         queue[i].lastError = String(errorMessage || '').slice(0, 200);
         setRetryQueue(queue);
-        return { scheduled: true, exhausted: false, attempts: nextAttempts };
+        return { scheduled: true, exhausted: false, queueFull: false, attempts: nextAttempts };
       }
+    }
+
+    if (queue.length >= maxItems) {
+      // Do NOT silently drop older retry items; signal backpressure so caller keeps it in pendingQueue
+      return { scheduled: false, exhausted: false, queueFull: true, attempts: 0 };
     }
 
     queue.push({
       messageId: messageId,
       attempts: 1,
-      nextRetryMs: ts + backoffMs[0],
+      nextRetryMs: ts + (customDelayMs || backoffMs[0]),
       lastError: String(errorMessage || '').slice(0, 200)
     });
     setRetryQueue(queue);
-    return { scheduled: true, exhausted: false, attempts: 1 };
+    return { scheduled: true, exhausted: false, queueFull: false, attempts: 1 };
   }
 
   function removeRetry(messageId) {
@@ -266,7 +365,7 @@ var StateManager = (function () {
     return due;
   }
 
-  // --- Historical Batch Processing State ---
+  // --- Historical Batch Processing State (with safe pendingBatchIds queue) ---
 
   function getDefaultBatchState() {
     return {
@@ -283,6 +382,8 @@ var StateManager = (function () {
       errors: 0,
       estimatedTotal: 0,
       nextPageToken: '',
+      hasFetchedFirstPage: false,
+      pendingBatchIds: [],
       startedAt: '',
       updatedAt: '',
       lastMessage: '',
@@ -295,14 +396,18 @@ var StateManager = (function () {
     if (!saved || typeof saved !== 'object') {
       return getDefaultBatchState();
     }
-    return Object.assign(getDefaultBatchState(), saved);
+    var merged = Object.assign(getDefaultBatchState(), saved);
+    merged.pendingBatchIds = Array.isArray(saved.pendingBatchIds) ? saved.pendingBatchIds : [];
+    merged.failedIds = Array.isArray(saved.failedIds) ? saved.failedIds : [];
+    return merged;
   }
 
   function setBatchState(state) {
     var merged = Object.assign(getDefaultBatchState(), state || {});
     merged.updatedAt = new Date().toISOString();
-    if (Array.isArray(merged.failedIds) && merged.failedIds.length > 100) {
-      merged.failedIds = merged.failedIds.slice(-100);
+    merged.pendingBatchIds = Array.isArray(merged.pendingBatchIds) ? merged.pendingBatchIds : [];
+    if (Array.isArray(merged.failedIds) && merged.failedIds.length > 200) {
+      merged.failedIds = merged.failedIds.slice(0, 200);
     }
     writeChunkedJson(KEYS.BATCH_STATE, merged);
     return merged;
@@ -330,12 +435,34 @@ var StateManager = (function () {
     writeChunkedJson(KEYS.CACHED_MODELS, safe);
   }
 
+  /**
+   * Deletes ALL plugin-owned ALK_* keys from the current user's UserProperties.
+   * Never touches Gmail emails or Gmail labels.
+   */
+  function wipeAllPluginProperties() {
+    var props = getProps();
+    var all = props.getProperties ? props.getProperties() : {};
+    var deletedCount = 0;
+    for (var k in all) {
+      if (Object.prototype.hasOwnProperty.call(all, k) && k.indexOf('ALK_') === 0) {
+        props.deleteProperty(k);
+        deletedCount++;
+      }
+    }
+    return deletedCount;
+  }
+
   return {
+    MAX_PENDING_ITEMS: MAX_PENDING_ITEMS,
+    MAX_RETRY_ITEMS: MAX_RETRY_ITEMS,
     writeChunkedJson: writeChunkedJson,
     readChunkedJson: readChunkedJson,
     deleteChunkedJson: deleteChunkedJson,
     getLastHistoryId: getLastHistoryId,
     setLastHistoryId: setLastHistoryId,
+    getHistoryResumeState: getHistoryResumeState,
+    setHistoryResumeState: setHistoryResumeState,
+    clearHistoryResumeState: clearHistoryResumeState,
     isInitialized: isInitialized,
     markInitialized: markInitialized,
     getInitializedAt: getInitializedAt,
@@ -346,8 +473,10 @@ var StateManager = (function () {
     getProcessedMap: getProcessedMap,
     getPendingQueue: getPendingQueue,
     setPendingQueue: setPendingQueue,
+    enqueuePendingMessages: enqueuePendingMessages,
     enqueuePendingMessage: enqueuePendingMessage,
     removePendingMessage: removePendingMessage,
+    getDuePendingIds: getDuePendingIds,
     getRetryQueue: getRetryQueue,
     setRetryQueue: setRetryQueue,
     scheduleRetry: scheduleRetry,
@@ -359,6 +488,7 @@ var StateManager = (function () {
     getQuotaPausedDate: getQuotaPausedDate,
     setQuotaPausedDate: setQuotaPausedDate,
     getCachedModels: getCachedModels,
-    setCachedModels: setCachedModels
+    setCachedModels: setCachedModels,
+    wipeAllPluginProperties: wipeAllPluginProperties
   };
 })();

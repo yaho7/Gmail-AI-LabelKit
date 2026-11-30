@@ -1,8 +1,11 @@
 /**
  * AI LabelKit - AIService.gs
  * Universal OpenAI-Compatible API client (/chat/completions & /models).
- * Provider-agnostic, non-streaming, JSON Mode fallback, error classification,
- * honest token usage reporting, and strictly opt-in Backup API support.
+ * Security-hardened:
+ * - Enforces API Key <-> Host domain binding before sending credentials
+ * - Sets followRedirects: false to prevent credential leakage via unverified HTTP redirects
+ * - Automatic JSON Mode fallback, error classification, honest token usage tracking
+ * - Strictly opt-in Backup API failover only when explicitly authorized by user
  */
 
 var AIService = (function () {
@@ -23,21 +26,64 @@ var AIService = (function () {
     return normalizeBaseUrl(baseUrl) + '/models';
   }
 
+  function isRedirectStatus(statusCode) {
+    return statusCode === 301 || statusCode === 302 || statusCode === 303 || statusCode === 307 || statusCode === 308;
+  }
+
   function classifyHttpError(statusCode, bodyText) {
-    var snippet = String(bodyText || '').slice(0, 220);
+    var safeDetail = AppLogger.sanitizeText(String(bodyText || ''), 180);
+    if (isRedirectStatus(statusCode)) {
+      return {
+        code: 'redirect_blocked',
+        retryable: false,
+        statusCode: statusCode,
+        message: '已阻止未验证的 HTTP 重定向 (HTTP ' + statusCode + ')，请使用服务商最终 HTTPS 端点 / Unverified HTTP redirect blocked.',
+        detail: safeDetail
+      };
+    }
     if (statusCode === 401 || statusCode === 403) {
-      return { code: 'auth_error', retryable: false, statusCode: statusCode, message: 'API 认证失败 (HTTP ' + statusCode + '): ' + snippet };
+      return {
+        code: 'auth_error',
+        retryable: false,
+        statusCode: statusCode,
+        message: 'API 认证失败，请检查 API Key 权限或余额 (HTTP ' + statusCode + ')',
+        detail: safeDetail
+      };
     }
     if (statusCode === 404) {
-      return { code: 'not_found', retryable: false, statusCode: statusCode, message: '接口路径或模型不存在 (HTTP 404): ' + snippet };
+      return {
+        code: 'not_found',
+        retryable: false,
+        statusCode: statusCode,
+        message: 'API 路径或 Model ID 不存在 (HTTP 404)',
+        detail: safeDetail
+      };
     }
     if (statusCode === 429) {
-      return { code: 'rate_limited', retryable: true, statusCode: statusCode, message: 'API 触发限流 (HTTP 429): ' + snippet };
+      return {
+        code: 'rate_limited',
+        retryable: true,
+        statusCode: statusCode,
+        message: 'API 触发限流，将自动延迟重试 (HTTP 429)',
+        detail: safeDetail
+      };
     }
     if (statusCode >= 500) {
-      return { code: 'server_error', retryable: true, statusCode: statusCode, message: 'API 服务端异常 (HTTP ' + statusCode + '): ' + snippet };
+      return {
+        code: 'server_error',
+        retryable: true,
+        statusCode: statusCode,
+        message: 'AI 服务暂时不可用，将自动延迟重试 (HTTP ' + statusCode + ')',
+        detail: safeDetail
+      };
     }
-    return { code: 'bad_request', retryable: false, statusCode: statusCode, message: 'API 请求失败 (HTTP ' + statusCode + '): ' + snippet };
+    return {
+      code: 'bad_request',
+      retryable: false,
+      statusCode: statusCode,
+      message: 'API 请求参数错误 (HTTP ' + statusCode + ')',
+      detail: safeDetail
+    };
   }
 
   function isJsonModeUnsupportedError(statusCode, bodyText) {
@@ -104,6 +150,7 @@ var AIService = (function () {
   }
 
   function executeSingleRequest(endpointConfig, apiKey, messages, options) {
+    var opts = options || {};
     var url;
     try {
       url = buildChatCompletionsUrl(endpointConfig.baseUrl);
@@ -131,15 +178,32 @@ var AIService = (function () {
       };
     }
 
+    // Domain binding check: prevent leaking stored key to a different provider host
+    if (!opts.skipHostBindingCheck) {
+      var binding = Security.checkKeyHostBinding(endpointConfig.baseUrl, Boolean(opts.isBackup));
+      if (!binding.ok && binding.hostMismatch) {
+        return {
+          ok: false,
+          error: {
+            code: 'api_key_host_mismatch',
+            retryable: false,
+            statusCode: 0,
+            message: 'API Base URL 域名已变更，请重新输入并确认 API Key / API host changed; please re-enter API Key to confirm.'
+          },
+          durationMs: 0
+        };
+      }
+    }
+
     var body = {
       model: model,
       messages: messages,
       temperature: typeof endpointConfig.temperature === 'number' ? endpointConfig.temperature : 0.1,
-      max_tokens: (options && options.maxTokens) || endpointConfig.maxTokens || 300,
+      max_tokens: opts.maxTokens || endpointConfig.maxTokens || 300,
       stream: false
     };
 
-    var useJsonMode = Boolean(endpointConfig.useJsonMode && !(options && options.disableJsonMode));
+    var useJsonMode = Boolean(endpointConfig.useJsonMode && !opts.disableJsonMode);
     if (useJsonMode) {
       body.response_format = { type: 'json_object' };
     }
@@ -151,6 +215,7 @@ var AIService = (function () {
         Authorization: 'Bearer ' + apiKey
       },
       payload: JSON.stringify(body),
+      followRedirects: false,
       muteHttpExceptions: true
     };
 
@@ -165,7 +230,7 @@ var AIService = (function () {
           code: 'network_error',
           retryable: true,
           statusCode: 0,
-          message: '网络请求失败: ' + String(netErr && netErr.message ? netErr.message : netErr)
+          message: '网络请求失败 / Network error: ' + AppLogger.sanitizeText(netErr && netErr.message ? netErr.message : String(netErr), 120)
         },
         durationMs: Date.now() - started
       };
@@ -175,7 +240,7 @@ var AIService = (function () {
     var respText = resp.getContentText();
 
     if (useJsonMode && isJsonModeUnsupportedError(statusCode, respText)) {
-      return executeSingleRequest(endpointConfig, apiKey, messages, Object.assign({}, options, { disableJsonMode: true }));
+      return executeSingleRequest(endpointConfig, apiKey, messages, Object.assign({}, opts, { disableJsonMode: true }));
     }
 
     if (statusCode < 200 || statusCode >= 300) {
@@ -216,17 +281,22 @@ var AIService = (function () {
   function callChatCompletions(messages, options) {
     var cfg = ConfigManager.getConfig();
     var apiCfg = (options && options.apiConfig) ? options.apiConfig : cfg.api;
-    var primaryKey = (options && options.apiKeyOverride !== undefined)
-      ? options.apiKeyOverride
-      : Security.getPrimaryApiKey();
+    var hasOverrideKey = Boolean(options && options.apiKeyOverride !== undefined);
+    var primaryKey = hasOverrideKey ? options.apiKeyOverride : Security.getPrimaryApiKey();
 
-    var primaryResult = executeSingleRequest(apiCfg, primaryKey, messages, options);
+    var primaryResult = executeSingleRequest(
+      apiCfg,
+      primaryKey,
+      messages,
+      Object.assign({}, options, { isBackup: false, skipHostBindingCheck: hasOverrideKey })
+    );
     if (primaryResult.ok) {
       primaryResult.usedBackup = false;
+      ConfigManager.recordApiHealth(true, '');
       return primaryResult;
     }
 
-    // Strictly opt-in Backup API failover only when explicitly enabled & authorized by user
+    // Backup API failover ONLY when explicitly enabled & authorized & host-bound
     var allowBackup = !(options && options.noBackup) &&
       cfg.backupApi &&
       cfg.backupApi.enabled === true &&
@@ -238,13 +308,20 @@ var AIService = (function () {
       primaryResult.error.retryable === true;
 
     if (allowBackup) {
-      var backupResult = executeSingleRequest(cfg.backupApi, Security.getBackupApiKey(), messages, options);
+      var backupResult = executeSingleRequest(
+        cfg.backupApi,
+        Security.getBackupApiKey(),
+        messages,
+        Object.assign({}, options, { isBackup: true })
+      );
       if (backupResult.ok) {
         backupResult.usedBackup = true;
+        ConfigManager.recordApiHealth(true, '');
         return backupResult;
       }
     }
 
+    ConfigManager.recordApiHealth(false, primaryResult.error ? primaryResult.error.code : 'api_error');
     primaryResult.usedBackup = false;
     return primaryResult;
   }
@@ -252,19 +329,24 @@ var AIService = (function () {
   function testConnection(overrideParams) {
     var cfg = ConfigManager.getConfig();
     var targetApi = Object.assign({}, cfg.api, overrideParams || {});
-    var key = (overrideParams && overrideParams.apiKey)
+    var hasExplicitKey = Boolean(overrideParams && overrideParams.apiKey);
+    var isBackup = Boolean(overrideParams && overrideParams.useBackup);
+    var key = hasExplicitKey
       ? overrideParams.apiKey
-      : ((overrideParams && overrideParams.useBackup)
-        ? Security.getBackupApiKey()
-        : Security.getPrimaryApiKey());
+      : (isBackup ? Security.getBackupApiKey() : Security.getPrimaryApiKey());
 
     var testMessages = [
       { role: 'system', content: 'Respond with valid JSON only: {"status":"ok"}' },
       { role: 'user', content: 'ping' }
     ];
 
-    var result = executeSingleRequest(targetApi, key, testMessages, { maxTokens: 32 });
+    var result = executeSingleRequest(targetApi, key, testMessages, {
+      maxTokens: 32,
+      isBackup: isBackup,
+      skipHostBindingCheck: hasExplicitKey
+    });
     if (!result.ok) {
+      ConfigManager.recordApiHealth(false, result.error ? result.error.code : 'api_error');
       return {
         ok: false,
         code: result.error.code,
@@ -274,6 +356,7 @@ var AIService = (function () {
       };
     }
 
+    ConfigManager.recordApiHealth(true, '');
     return {
       ok: true,
       model: result.model,
@@ -287,11 +370,11 @@ var AIService = (function () {
   function fetchModels(overrideParams) {
     var cfg = ConfigManager.getConfig();
     var baseUrl = (overrideParams && overrideParams.baseUrl) ? overrideParams.baseUrl : cfg.api.baseUrl;
-    var key = (overrideParams && overrideParams.apiKey)
+    var hasExplicitKey = Boolean(overrideParams && overrideParams.apiKey);
+    var isBackup = Boolean(overrideParams && overrideParams.useBackup);
+    var key = hasExplicitKey
       ? overrideParams.apiKey
-      : ((overrideParams && overrideParams.useBackup)
-        ? Security.getBackupApiKey()
-        : Security.getPrimaryApiKey());
+      : (isBackup ? Security.getBackupApiKey() : Security.getPrimaryApiKey());
 
     var url;
     try {
@@ -304,11 +387,25 @@ var AIService = (function () {
       return { ok: false, unsupported: false, models: [], message: '请先填写并保存 API Key / Please configure API Key first.' };
     }
 
+    if (!hasExplicitKey) {
+      var binding = Security.checkKeyHostBinding(baseUrl, isBackup);
+      if (!binding.ok && binding.hostMismatch) {
+        return {
+          ok: false,
+          unsupported: false,
+          models: [],
+          code: 'api_key_host_mismatch',
+          message: 'API Base URL 域名已变更，请重新输入 API Key 后再获取模型列表 / API host changed; re-enter API Key first.'
+        };
+      }
+    }
+
     var resp;
     try {
       resp = UrlFetchApp.fetch(url, {
         method: 'get',
         headers: { Authorization: 'Bearer ' + key },
+        followRedirects: false,
         muteHttpExceptions: true
       });
     } catch (netErr) {
@@ -316,17 +413,26 @@ var AIService = (function () {
         ok: false,
         unsupported: false,
         models: [],
-        message: '获取模型列表网络异常: ' + String(netErr && netErr.message ? netErr.message : netErr)
+        message: '获取模型列表网络异常 / Network error fetching models.'
       };
     }
 
     var code = resp.getResponseCode();
+    if (isRedirectStatus(code)) {
+      return {
+        ok: false,
+        unsupported: false,
+        models: [],
+        code: 'redirect_blocked',
+        message: '已阻止未验证的 HTTP 重定向 (HTTP ' + code + ')。'
+      };
+    }
     if (code === 404 || code === 405 || code === 501) {
       return {
         ok: false,
         unsupported: true,
         models: [],
-        message: '该接口不支持 /models 列表，请手动输入 Model ID / Endpoint does not support /models; enter Model ID manually.'
+        message: '该接口不支持模型列表，请手动输入 Model ID / Endpoint does not support /models; enter Model ID manually.'
       };
     }
 

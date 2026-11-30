@@ -481,6 +481,10 @@ var LabelManager = (function () {
           entry.name = live.name;
           renamedCount++;
         }
+        if (live.color && live.color.backgroundColor) {
+          entry.colorBg = String(live.color.backgroundColor);
+          entry.colorText = live.color.textColor ? String(live.color.textColor) : '';
+        }
         updated.push(entry);
       } else {
         // Label was deleted in Gmail -> disable safely so AI never receives a dead ID
@@ -504,7 +508,9 @@ var LabelManager = (function () {
           enabled: false,
           automationLevel: 'label_only',
           isDefault: false,
-          protectedCategory: false
+          protectedCategory: false,
+          colorBg: (u.color && u.color.backgroundColor) ? String(u.color.backgroundColor) : '',
+          colorText: (u.color && u.color.textColor) ? String(u.color.textColor) : ''
         });
         addedCount++;
       }
@@ -660,6 +666,13 @@ var LabelManager = (function () {
     return { renamedCount: renamed };
   }
 
+  function addSkipLabelToMessage(messageId) {
+    var cfg = ConfigManager.getConfig();
+    var skipLabel = ensureInternalLabel(cfg.skipLabelName || 'AI/Skip');
+    GmailService.modifyMessage(messageId, [skipLabel.id], []);
+    return skipLabel;
+  }
+
   return {
     SYSTEM_LABEL_IDS: SYSTEM_LABEL_IDS,
     DEFAULT_SEMANTIC_TAXONOMY: DEFAULT_SEMANTIC_TAXONOMY,
@@ -667,6 +680,7 @@ var LabelManager = (function () {
     getLocalizedDescription: getLocalizedDescription,
     localizeDefaultLabelDescriptions: localizeDefaultLabelDescriptions,
     localizeDefaultGmailLabelNames: localizeDefaultGmailLabelNames,
+    addSkipLabelToMessage: addSkipLabelToMessage,
     isSystemLabelId: isSystemLabelId,
     isInternalPluginLabelName: isInternalPluginLabelName,
     buildLabelContext: buildLabelContext,

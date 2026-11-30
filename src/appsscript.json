@@ -38,11 +38,11 @@
   "addOns": {
     "common": {
       "name": "AI LabelKit",
-      "logoUrl": "https://www.gstatic.com/images/icons/material/system/1x/label_black_48dp.png",
+      "logoUrl": "https://raw.githubusercontent.com/yaho7/Gmail-AI-LabelKit/main/assets/logo.png",
       "useLocaleFromApp": true,
       "layoutProperties": {
-        "primaryColor": "#1A73E8",
-        "secondaryColor": "#185ABC"
+        "primaryColor": "#2563EB",
+        "secondaryColor": "#1D4ED8"
       },
       "homepageTrigger": {
         "runFunction": "onGmailHomepage",
@@ -54,7 +54,7 @@
           "runFunction": "onUniversalHomeAction"
         },
         {
-          "label": "Labels / 标签管理",
+          "label": "Labels / 标签",
           "runFunction": "onUniversalLabelsAction"
         },
         {

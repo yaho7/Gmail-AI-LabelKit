@@ -1,56 +1,72 @@
 /**
- * AI LabelKit - LabelsUI.gs
- * Polished native Gmail Add-on CardService views for Labels management:
- * - Main Labels card with colored status/automation badges & FixedFooter
- * - Label detail editor (enabled toggle, semantic description, automation level)
- * - Add custom label card
- * - Initialization / Hybrid recommendation confirmation card
+ * AI LabelKit - LabelsUI.gs (UI/UX 2.0)
+ * - Clean paginated & filterable Gmail label list (prevents oversized cards on large mailboxes)
+ * - Displays actual Gmail label colors when available
+ * - Dedicated Label Detail editor card
+ * - Low-frequency mode/presets/add-custom tools isolated into secondary cards
  */
 
 var LabelsUI = (function () {
+  var PAGE_SIZE = 10;
+
   function getModeLabel(mode, lang) {
     if (mode === 'existing') return I18n.t('modeExisting', lang);
     if (mode === 'default') return I18n.t('modeDefault', lang);
     return I18n.t('modeHybrid', lang);
   }
 
-  function buildLabelsCard(lang) {
+  function buildLabelsCard(lang, filterMode, pageIndex) {
     var t = function (k, v) { return I18n.t(k, lang, v); };
     var cfg = ConfigManager.getConfig();
-    var labels = cfg.labels || [];
-    var enabledCount = labels.filter(function (l) { return l.enabled; }).length;
+    var allLabels = cfg.labels || [];
+    var filter = filterMode || 'all';
+    var page = Math.max(0, parseInt(pageIndex, 10) || 0);
 
-    var modeSection = CardService.newCardSection()
-      .addWidget(CardService.newDecoratedText()
-        .setStartIcon(UITheme.icon(CardService.Icon.STAR))
-        .setTopLabel(t('labelModeTitle'))
-        .setText(UITheme.bold(getModeLabel(cfg.labelMode, lang)))
-        .setBottomLabel((lang === 'en' ? 'Active: ' : '已启用：') + enabledCount + ' / ' + labels.length)
-        .setWrapText(true)
-        .setButton(CardService.newTextButton()
-          .setText(lang === 'en' ? 'Wizard' : '向导')
-          .setOnClickAction(CardService.newAction()
-            .setFunctionName('onOpenLabelInitPlanAction')
-            .setParameters({ fromOnboarding: 'false' }))));
+    var filtered = allLabels.filter(function (l) {
+      if (filter === 'enabled') return Boolean(l.enabled);
+      if (filter === 'disabled') return !l.enabled;
+      return true;
+    });
 
-    var listSection = CardService.newCardSection()
-      .setHeader(t('labelListSection') + ' (' + enabledCount + '/' + labels.length + ')');
+    var totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+    if (page >= totalPages) page = totalPages - 1;
+    var start = page * PAGE_SIZE;
+    var pageItems = filtered.slice(start, start + PAGE_SIZE);
+    var enabledCount = allLabels.filter(function (l) { return l.enabled; }).length;
 
-    if (labels.length === 0) {
-      listSection.addWidget(CardService.newTextParagraph().setText(UITheme.muted(t('noLabelsConfigured'))));
+    var filterInput = CardService.newSelectionInput()
+      .setType(CardService.SelectionInputType.DROPDOWN)
+      .setTitle(t('labelFilterLabel'))
+      .setFieldName('labelFilter')
+      .addItem(t('filterAll') + ' (' + allLabels.length + ')', 'all', filter === 'all')
+      .addItem(t('filterEnabled') + ' (' + enabledCount + ')', 'enabled', filter === 'enabled')
+      .addItem(t('filterDisabled') + ' (' + (allLabels.length - enabledCount) + ')', 'disabled', filter === 'disabled')
+      .setOnChangeAction(CardService.newAction().setFunctionName('onLabelsFilterChange'));
+
+    var controlSection = CardService.newCardSection()
+      .addWidget(filterInput);
+
+    var listHeader = t('labelsSubtitle') + ' (' + filtered.length + ')' +
+      (totalPages > 1 ? ' · ' + (page + 1) + '/' + totalPages : '');
+    var listSection = CardService.newCardSection().setHeader(listHeader);
+
+    if (pageItems.length === 0) {
+      listSection.addWidget(UITheme.emptyState(t('labelsEmpty')));
     } else {
-      for (var i = 0; i < labels.length; i++) {
-        var lbl = labels[i];
-        var stateHtml = lbl.enabled
-          ? UITheme.colorText('● ' + t('labelEnabled'), UITheme.COLORS.SUCCESS, true)
-          : UITheme.muted('○ ' + t('labelDisabled'));
-        var levelHtml = UITheme.levelBadge(lbl.automationLevel, lang);
+      for (var i = 0; i < pageItems.length; i++) {
+        var lbl = pageItems[i];
+        var dot = UITheme.gmailColorDot(lbl.colorBg);
+        var stateLabel = lbl.enabled ? t('labelEnabled') : t('labelDisabled');
+        var levelHtml = lbl.enabled ? UITheme.levelTag(lbl.automationLevel, lang) : UITheme.muted(stateLabel);
+        var titleHtml = dot + UITheme.bold(lbl.name);
+        var topText = lbl.enabled
+          ? stateLabel + ' · ' + I18n.formatLevelShort(lbl.automationLevel, lang)
+          : stateLabel;
 
         listSection.addWidget(CardService.newDecoratedText()
-          .setStartIcon(UITheme.icon(CardService.Icon.BOOKMARK))
-          .setTopLabel(lbl.enabled ? (I18n.formatLevelName(lbl.automationLevel, lang)) : t('labelDisabled'))
-          .setText(UITheme.bold(lbl.name) + '  ' + (lbl.enabled ? UITheme.colorText('✓', UITheme.COLORS.SUCCESS, true) : UITheme.muted('—')))
-          .setBottomLabel((lbl.description || '').slice(0, 68))
+          .setTopLabel(topText)
+          .setText(titleHtml)
+          .setBottomLabel((lbl.description || '').slice(0, 64))
           .setWrapText(true)
           .setOnClickAction(CardService.newAction()
             .setFunctionName('onOpenLabelDetailAction')
@@ -58,21 +74,74 @@ var LabelsUI = (function () {
       }
     }
 
+    if (totalPages > 1) {
+      var pager = CardService.newButtonSet();
+      if (page > 0) {
+        pager.addButton(CardService.newTextButton()
+          .setText(t('btnPrevPage'))
+          .setOnClickAction(CardService.newAction()
+            .setFunctionName('onLabelsPageChange')
+            .setParameters({ filter: filter, page: String(page - 1) })));
+      }
+      if (page < totalPages - 1) {
+        pager.addButton(CardService.newTextButton()
+          .setText(t('btnNextPage'))
+          .setOnClickAction(CardService.newAction()
+            .setFunctionName('onLabelsPageChange')
+            .setParameters({ filter: filter, page: String(page + 1) })));
+      }
+      listSection.addWidget(pager);
+    }
+
     var footer = UITheme.fixedFooter(
       CardService.newTextButton()
         .setText(t('btnSyncLabels'))
         .setOnClickAction(CardService.newAction().setFunctionName('onSyncLabelsAction')),
       CardService.newTextButton()
-        .setText(t('btnAddLabel'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onOpenAddLabelAction'))
+        .setText(t('btnLabelOptions'))
+        .setOnClickAction(CardService.newAction().setFunctionName('onOpenLabelOptionsAction'))
     );
 
     return CardService.newCardBuilder()
-      .setHeader(UITheme.header(t('appName'), t('labelsTitle')))
+      .setHeader(UITheme.header(t('brandName'), t('labelsSubtitle')))
       .addSection(HomeUI.buildNavSection('labels', lang))
-      .addSection(modeSection)
+      .addSection(controlSection)
       .addSection(listSection)
       .setFixedFooter(footer)
+      .build();
+  }
+
+  /**
+   * Dedicated secondary card for low-frequency label configuration
+   * (classification mode, recommendations wizard, and creating custom labels).
+   */
+  function buildLabelOptionsCard(lang) {
+    var t = function (k, v) { return I18n.t(k, lang, v); };
+    var cfg = ConfigManager.getConfig();
+
+    var section = CardService.newCardSection()
+      .addWidget(CardService.newDecoratedText()
+        .setTopLabel(t('labelModeSummary'))
+        .setText(UITheme.bold(getModeLabel(cfg.labelMode, lang)))
+        .setWrapText(true))
+      .addWidget(CardService.newDivider())
+      .addWidget(UITheme.navListItem(
+        t('btnLabelOptions'),
+        lang === 'en' ? 'Switch mode, map existing labels, or add defaults' : '调整分类模式、推荐映射或补充默认标签',
+        CardService.Icon.STAR,
+        'onOpenLabelInitPlanAction',
+        { fromOnboarding: 'false' }
+      ))
+      .addWidget(UITheme.navListItem(
+        t('btnAddCustomLabel'),
+        lang === 'en' ? 'Create a new Gmail label and enable it for AI' : '创建新 Gmail 标签并加入 AI 语义分类',
+        CardService.Icon.BOOKMARK,
+        'onOpenAddLabelAction'
+      ));
+
+    return CardService.newCardBuilder()
+      .setHeader(UITheme.header(t('labelOptionsTitle'), t('brandName')))
+      .addSection(section)
       .build();
   }
 
@@ -87,7 +156,7 @@ var LabelsUI = (function () {
       }
     }
     if (!target) {
-      return buildLabelsCard(lang);
+      return buildLabelsCard(lang, 'all', 0);
     }
 
     var enableSwitch = CardService.newSwitch()
@@ -105,10 +174,9 @@ var LabelsUI = (function () {
 
     var section = CardService.newCardSection()
       .addWidget(CardService.newDecoratedText()
-        .setStartIcon(UITheme.icon(CardService.Icon.BOOKMARK))
-        .setTopLabel(t('labelNameField'))
-        .setText(UITheme.bold(target.name))
-        .setBottomLabel('Gmail Label ID: ' + target.gmailLabelId))
+        .setTopLabel(t('labelNameReadonly'))
+        .setText(UITheme.gmailColorDot(target.colorBg) + UITheme.bold(target.name))
+        .setWrapText(true))
       .addWidget(CardService.newDivider())
       .addWidget(CardService.newDecoratedText()
         .setText(UITheme.bold(t('labelEnabled')))
@@ -164,7 +232,7 @@ var LabelsUI = (function () {
     );
 
     return CardService.newCardBuilder()
-      .setHeader(UITheme.header(t('addLabelTitle'), t('appName')))
+      .setHeader(UITheme.header(t('newLabelTitle'), t('brandName')))
       .addSection(section)
       .setFixedFooter(footer)
       .build();
@@ -179,7 +247,7 @@ var LabelsUI = (function () {
 
     var modeInput = CardService.newSelectionInput()
       .setType(CardService.SelectionInputType.DROPDOWN)
-      .setTitle(t('labelModeTitle'))
+      .setTitle(t('labelModeSummary'))
       .setFieldName('labelMode')
       .addItem(t('modeHybrid'), 'hybrid', mode === 'hybrid')
       .addItem(t('modeExisting'), 'existing', mode === 'existing')
@@ -190,7 +258,7 @@ var LabelsUI = (function () {
 
     var styleInput = CardService.newSelectionInput()
       .setType(CardService.SelectionInputType.DROPDOWN)
-      .setTitle(t('namingStyleTitle'))
+      .setTitle(t('namingStyleLabel'))
       .setFieldName('labelNamingStyle')
       .addItem(t('namingZh'), 'zh', style === 'zh')
       .addItem(t('namingEn'), 'en', style === 'en')
@@ -201,8 +269,8 @@ var LabelsUI = (function () {
 
     var builder = CardService.newCardBuilder()
       .setHeader(UITheme.header(
-        fromOnboarding ? t('onboardTitle') : t('labelsTitle'),
-        fromOnboarding ? t('onboardStep2Title') : t('btnInitLabels')
+        fromOnboarding ? t('onboardTitle') : t('labelOptionsTitle'),
+        fromOnboarding ? t('step2Header') : t('brandName')
       ));
 
     if (fromOnboarding) {
@@ -211,7 +279,7 @@ var LabelsUI = (function () {
     }
 
     builder.addSection(CardService.newCardSection()
-      .setHeader(fromOnboarding ? t('onboardStep2Title') : t('btnInitLabels'))
+      .setHeader(fromOnboarding ? t('step2Header') : t('labelOptionsTitle'))
       .addWidget(modeInput)
       .addWidget(styleInput));
 
@@ -221,7 +289,6 @@ var LabelsUI = (function () {
       for (var m = 0; m < plan.mappedExisting.length; m++) {
         var mp = plan.mappedExisting[m];
         mappedSection.addWidget(CardService.newDecoratedText()
-          .setStartIcon(UITheme.icon(CardService.Icon.BOOKMARK))
           .setTopLabel(mp.name + ' → ' + mp.defaultName)
           .setText(UITheme.esc(mp.description))
           .setWrapText(true));
@@ -236,7 +303,7 @@ var LabelsUI = (function () {
         .setFieldName('confirmedCreateKeys');
       for (var c = 0; c < plan.suggestedCreate.length; c++) {
         var cr = plan.suggestedCreate[c];
-        createChecks.addItem(cr.name + ' — ' + cr.description.slice(0, 38), cr.key, true);
+        createChecks.addItem(cr.name + ' — ' + cr.description.slice(0, 36), cr.key, true);
       }
       builder.addSection(CardService.newCardSection().addWidget(createChecks));
     }
@@ -274,7 +341,9 @@ var LabelsUI = (function () {
   }
 
   return {
+    PAGE_SIZE: PAGE_SIZE,
     buildLabelsCard: buildLabelsCard,
+    buildLabelOptionsCard: buildLabelOptionsCard,
     buildLabelDetailCard: buildLabelDetailCard,
     buildAddLabelCard: buildAddLabelCard,
     buildInitPlanCard: buildInitPlanCard

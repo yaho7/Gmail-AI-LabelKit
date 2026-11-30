@@ -1,10 +1,10 @@
 /**
  * AI LabelKit - Classifier.gs
- * Stateless AI Semantic Classification Engine.
- * - Independent per-email classification (no fine-tuning, no RAG, no vector DB, no growing history)
- * - Exact built-in System Prompt from product specification
- * - Local sensitive email protection before calling any third-party AI API
- * - Strict JSON schema validation & label whitelist enforcement
+ * Stateless AI Semantic Classification Engine with:
+ * - Explicit third-party AI data consent enforcement before uploading email data
+ * - Local sensitive OTP / password-reset handling (zero third-party upload)
+ * - Strict JSON schema & safety-field type validation
+ *   (any missing/invalid safety field or unknown label forces conservative label_only)
  */
 
 var Classifier = (function () {
@@ -77,6 +77,15 @@ var Classifier = (function () {
     ].join('\n');
   }
 
+  /**
+   * Strict JSON schema & safety-field validator:
+   * - Requires label_ids (string[]), priority (high|normal|low),
+   *   requires_action (boolean), requires_reply (boolean),
+   *   requires_attention (boolean), uncertain (boolean), reason (string).
+   * - Any missing/invalid safety field, unknown label ID, or parse failure
+   *   sets forceLabelOnly=true and valid=false so RuleEngine strictly forbids
+   *   auto-read and auto-archive!
+   */
   function validateModelOutput(parsed, enabledLabels, allowMultiLabel) {
     var whitelistMap = {};
     for (var i = 0; i < enabledLabels.length; i++) {
@@ -88,25 +97,52 @@ var Classifier = (function () {
         valid: false,
         parseError: 'model_output_not_json_object',
         unknownLabelIds: [],
+        missingOrInvalidFields: ['root'],
         result: makeUncertainResult('模型返回内容不是合法 JSON 对象')
       };
     }
 
+    var missingOrInvalidFields = [];
     if (!Array.isArray(parsed.label_ids)) {
       return {
         valid: false,
         parseError: 'missing_label_ids_array',
         unknownLabelIds: [],
-        result: makeUncertainResult('模型返回缺少 label_ids 字段')
+        missingOrInvalidFields: ['label_ids'],
+        result: makeUncertainResult('模型返回缺少合法的 label_ids 数组')
       };
+    }
+
+    if (ALLOWED_PRIORITIES.indexOf(parsed.priority) === -1) {
+      missingOrInvalidFields.push('priority');
+    }
+    if (typeof parsed.requires_action !== 'boolean') {
+      missingOrInvalidFields.push('requires_action');
+    }
+    if (typeof parsed.requires_reply !== 'boolean') {
+      missingOrInvalidFields.push('requires_reply');
+    }
+    if (typeof parsed.requires_attention !== 'boolean') {
+      missingOrInvalidFields.push('requires_attention');
+    }
+    if (typeof parsed.uncertain !== 'boolean') {
+      missingOrInvalidFields.push('uncertain');
+    }
+    if (typeof parsed.reason !== 'string') {
+      missingOrInvalidFields.push('reason');
     }
 
     var validLabelIds = [];
     var unknownLabelIds = [];
     var seen = {};
+    var hasNonStringLabelId = false;
 
     for (var j = 0; j < parsed.label_ids.length; j++) {
-      var id = String(parsed.label_ids[j] || '').trim();
+      if (typeof parsed.label_ids[j] !== 'string') {
+        hasNonStringLabelId = true;
+        continue;
+      }
+      var id = parsed.label_ids[j].trim();
       if (!id || seen[id]) continue;
       seen[id] = true;
       if (whitelistMap[id]) {
@@ -116,25 +152,36 @@ var Classifier = (function () {
       }
     }
 
+    if (hasNonStringLabelId) {
+      missingOrInvalidFields.push('label_ids_item_type');
+    }
+
     if (!allowMultiLabel && validLabelIds.length > 1) {
       validLabelIds = [validLabelIds[0]];
     }
 
-    var priority = ALLOWED_PRIORITIES.indexOf(parsed.priority) !== -1 ? parsed.priority : 'normal';
-    var requiresAction = parsed.requires_action === true;
-    var requiresReply = parsed.requires_reply === true;
-    var requiresAttention = parsed.requires_attention === true;
-    var uncertain = parsed.uncertain === true;
-    var reason = String(parsed.reason || '').trim().slice(0, 160);
+    var hasSchemaErrors = missingOrInvalidFields.length > 0;
+    var hasUnknownLabels = unknownLabelIds.length > 0;
+    var forceLabelOnly = hasSchemaErrors || hasUnknownLabels;
 
-    // Unknown-only label IDs -> never apply unknown labels, mark uncertain
+    var priority = ALLOWED_PRIORITIES.indexOf(parsed.priority) !== -1 ? parsed.priority : 'normal';
+    // Fail-safe defaults when safety booleans are missing/invalid: treat conservatively!
+    var requiresAction = typeof parsed.requires_action === 'boolean' ? parsed.requires_action : true;
+    var requiresReply = typeof parsed.requires_reply === 'boolean' ? parsed.requires_reply : false;
+    var requiresAttention = typeof parsed.requires_attention === 'boolean' ? parsed.requires_attention : true;
+    var uncertain = typeof parsed.uncertain === 'boolean' ? parsed.uncertain : true;
+    var reason = typeof parsed.reason === 'string' ? parsed.reason.trim().slice(0, 160) : '';
+
     if (parsed.label_ids.length > 0 && validLabelIds.length === 0) {
       uncertain = true;
+      forceLabelOnly = true;
     }
 
     return {
-      valid: true,
+      valid: !hasSchemaErrors,
+      parseError: hasSchemaErrors ? ('invalid_fields:' + missingOrInvalidFields.join(',')) : '',
       unknownLabelIds: unknownLabelIds,
+      missingOrInvalidFields: missingOrInvalidFields,
       result: {
         label_ids: validLabelIds,
         priority: priority,
@@ -142,7 +189,8 @@ var Classifier = (function () {
         requires_reply: requiresReply,
         requires_attention: requiresAttention,
         uncertain: uncertain,
-        reason: reason || (uncertain ? '信息不足或无法可靠判断' : 'AI 语义分类')
+        forceLabelOnly: forceLabelOnly,
+        reason: reason || (uncertain ? '信息不足或输出校验未完全通过' : 'AI 语义分类')
       }
     };
   }
@@ -155,6 +203,7 @@ var Classifier = (function () {
       requires_reply: false,
       requires_attention: true,
       uncertain: true,
+      forceLabelOnly: true,
       reason: reason || '无法确定分类'
     };
   }
@@ -171,19 +220,21 @@ var Classifier = (function () {
 
   function classifyMessage(preparedEmail, enabledLabels, config) {
     var started = Date.now();
+    var isEn = config && config.language === 'en';
 
     if (!enabledLabels || enabledLabels.length === 0) {
       return {
         ok: true,
         source: 'no_enabled_labels',
-        classification: makeUncertainResult('未启用任何参与 AI 分类的标签'),
+        validSchema: true,
+        classification: makeUncertainResult(isEn ? 'No labels enabled for AI classification' : '未启用任何参与 AI 分类的标签'),
         usage: null,
         unknownLabelIds: [],
         durationMs: Date.now() - started
       };
     }
 
-    // 1. Local sensitive content detection & redaction
+    // 1. Local sensitive content detection & redaction (ZERO third-party AI upload!)
     var sensitive = Security.analyzeAndRedactSensitiveContent(
       preparedEmail.subject,
       preparedEmail.body,
@@ -191,12 +242,12 @@ var Classifier = (function () {
     );
 
     if (config.sensitiveEmailExclusion !== false && sensitive.isDeterministicSensitive) {
-      var isEn = config.language === 'en';
       var secLabel = (config.sensitiveLocalClassify !== false) ? findEnabledSecurityLabel(enabledLabels) : null;
       if (secLabel) {
         return {
           ok: true,
           source: 'local_sensitive_rule',
+          validSchema: true,
           classification: {
             label_ids: [secLabel.gmailLabelId],
             priority: 'high',
@@ -204,6 +255,7 @@ var Classifier = (function () {
             requires_reply: false,
             requires_attention: true,
             uncertain: false,
+            forceLabelOnly: true,
             reason: isEn
               ? 'Matched local security rule (email body not uploaded to third-party AI)'
               : '本地安全规则识别敏感认证邮件（未上传正文至第三方 AI）'
@@ -217,6 +269,7 @@ var Classifier = (function () {
       return {
         ok: true,
         source: 'local_sensitive_skip',
+        validSchema: true,
         classification: makeUncertainResult(isEn
           ? 'Sensitive verification/reset email detected locally; skipped third-party AI upload'
           : '本地检测到敏感验证码/重置密码邮件，已跳过上传第三方 AI'),
@@ -232,24 +285,45 @@ var Classifier = (function () {
       return {
         ok: true,
         source: 'short_reply_uncertain',
-        classification: makeUncertainResult('邮件正文过短且缺乏上下文，保留收件箱待人工处理'),
+        validSchema: true,
+        classification: makeUncertainResult(isEn
+          ? 'Short reply lacks context; kept in Inbox for review'
+          : '邮件正文过短且缺乏上下文，保留收件箱待人工处理'),
         usage: null,
         unknownLabelIds: [],
         durationMs: Date.now() - started
       };
     }
 
-    // 3. Daily token budget guard
-    if (UsageManager.isDailyTokenBudgetExceeded()) {
+    // 3. Explicit user consent gate BEFORE sending any email data to third-party AI!
+    if (!config.aiDataConsent || config.aiDataConsent.accepted !== true) {
       return {
         ok: false,
         retryable: false,
-        error: { code: 'token_budget_exceeded', message: '已达到今日 Token 预算上限' },
+        error: {
+          code: 'consent_required',
+          message: isEn
+            ? 'Please authorize sending preprocessed email content to your configured AI provider first.'
+            : '请先在引导或隐私设置中明确授权将精简邮件发送至您自行配置的第三方 AI 服务商。'
+        },
         durationMs: Date.now() - started
       };
     }
 
-    // 4. Prepare redacted stateless email payload
+    // 4. Daily token budget guard
+    if (UsageManager.isDailyTokenBudgetExceeded()) {
+      return {
+        ok: false,
+        retryable: false,
+        error: {
+          code: 'token_budget_exceeded',
+          message: isEn ? 'Daily token budget reached; deferred to next day.' : '已达到今日 Token 预算上限，剩余邮件将顺延至次日处理'
+        },
+        durationMs: Date.now() - started
+      };
+    }
+
+    // 5. Prepare redacted stateless email payload
     var redactedEmail = Object.assign({}, preparedEmail, {
       subject: sensitive.redactedSubject,
       body: sensitive.redactedBody
@@ -278,6 +352,7 @@ var Classifier = (function () {
     if (preparedEmail.wasTruncated && validated.result.label_ids.length === 0) {
       validated.result.uncertain = true;
       validated.result.requires_attention = true;
+      validated.result.forceLabelOnly = true;
     }
 
     return {

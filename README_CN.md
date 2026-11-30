@@ -1,49 +1,44 @@
-# AI LabelKit（AI 邮件标签助手）
+# AI LabelKit
 
-**Your Mail. Your Rules. Your AI.**
+**Smart Labels. Clean Inbox.**
 
-[English README](README.md) | [安装部署与上架指南](docs/DEPLOYMENT_CN.md)
+[English README](README.md) | [安装部署指南](docs/DEPLOYMENT_CN.md) | [商店上架清单](docs/MARKETPLACE_CHECKLIST_CN.md) | [隐私政策草案](docs/PRIVACY_POLICY_DRAFT.md)
 
 **AI LabelKit – Smart Email Labeling** 是一款轻量化、低成本、面向 **Google Workspace Marketplace 通用上架** 的 **Gmail 纯原生 AI 语义标签插件**。
 
-只需部署 **1 个 Google Apps Script 项目**，完全运行在 Google 云端，无需自建服务器、无需跨项目通信、无需额外软件订阅，通过大语言模型理解邮件语义，作为 Gmail 原生过滤器的智能补充工具。
+只需部署 **1 个 Google Apps Script 项目**，完全运行在 Google 云端，无需自建服务器、无需独立 Worker、无需外部数据库，作为 Gmail 原生过滤器的智能语义补充工具长期自动运行。
 
-## 核心能力
+## 核心特性
 
-- **纯原生 Gmail 侧边栏插件**：使用 Google `CardService` 构建，仅保留「首页 / 标签 / 设置」三个简洁页面，首次安装 3 步完成配置。
-- **单项目云端运行（每小时自动分类）**：严格遵循 Google Workspace Add-on 官方触发器规范，默认每 1 小时通过 Gmail History API 增量检测新邮件（可选 1/2/4/6/12/24 小时）；无新邮件时 **0 次 AI 调用**。
-- **打开邮件即刻手动分类**：在 Gmail 中打开任意邮件时，侧边栏自动展示当前邮件卡片，支持一键立即分类或试运行预览。
-- **一键历史邮件批量分类**：支持按时间范围、标签、搜索条件与数量上限手动分批分类，支持试运行、暂停/恢复与失败重试，默认仅打标签不改动已读与归档状态。
-- **通用 OpenAI 兼容 API**：不绑定模型与服务商，支持 OpenAI、DeepSeek、Google Gemini、OpenRouter、SiliconFlow、阿里云百炼、Groq 等主流兼容接口，内置预设、测试连接、模型列表获取与 JSON Mode 自动兼容回退。
-- **完整中英文 i18n 与语言联动标签**：自动识别用户 Gmail 语言（简体中文 / English），初始化默认标签及语义描述与用户语言一致；切换语言后默认标签名称、描述及 AI 分类理由同步本地化。
-- **Gmail 原生过滤器优先 + 程序规则引擎兜底**：
-  - 默认 60 秒处理缓冲 + 调用 AI 前/执行前双重状态校验。
-  - 自动跳过已有用户内容标签、已归档、垃圾箱/垃圾邮件、`AI/Skip` 及已处理邮件；不会因 `IMPORTANT` / `UNREAD` / `CATEGORY_*` 等系统标签误判。
-  - 每个标签支持「仅分类（默认）/ 静默通知 / 自动处理」三级，多标签冲突自动取最保守策略；涉及安全、付款到期、故障告警、截止日期、需回复/需行动或判断不确定时强制保留收件箱。
-  - 验证码与密码重置等敏感邮件支持本地识别，不上传正文至第三方 AI。
-  - 绝不删除、发送、转发邮件，不删除用户原有标签，不修改原生过滤器，不将已归档邮件放回收件箱。
-- **Token 成本优化与透明统计**：自动清理 HTML、引用回复、签名、营销页脚及长追踪参数，仅传启用标签与附件文件名；如实区分 API 返回的精确 Token 与未知用量，绝不伪造统计。
+- **原生极简 UI/UX 2.0（`CardService`）**：
+  - 独立品牌标识（主色 `#2563EB`，兼顾 Gmail 明亮与深色主题，[assets/logo.svg](assets/logo.svg) / [assets/logo.png](assets/logo.png)）。
+  - **首页**：轻量仪表盘，展示真实运行状态（正常运行 / 已暂停 / 未配置 / API 异常 / 密钥域名变更 / 待授权 / 额度不足）、频率、上次运行、下次预计时间（估算）、今日统计与最近记录。
+  - **标签页**：同步 Gmail 现有标签及实际标签颜色，支持按启用状态筛选与分页浏览、独立详情卡片编辑，以及独立的模式/推荐配置卡片。
+  - **设置页**：基础设置极简聚焦（Base URL、脱敏且绑定域名的 API Key、Model ID、测试连接、获取模型、频率、语言），7 项高级工具（历史整理、Token 用量与预算、隐私与安全、运行日志、备用 API、导入导出、重置与清除数据）均采用独立二级卡片。
+  - **当前邮件上下文卡片**：打开邮件绝不自动调用 AI；清晰展示已有标签、原生过滤器状态、最近分类结果与是否需回复/行动，支持立即分类/重新分析、零副作用试运行及一键添加 `AI/Skip` 排除标签。
+- **生产级可靠性与安全加固**：
+  - **可恢复 History API 分页与背压队列**：仅在全部分页完成且新增 Message ID 持久化后才提交 `historyId`，队列满载或执行超时时绝不静默丢弃邮件。
+  - **交互与后台双时间预算**：侧边栏交互操作控制在 18 秒安全预算内，后台每小时触发器使用 240 秒预算，所有分类入口统一实施 `LockService.getUserLock()` 并发锁与 Message ID 去重。
+  - **严格 AI 输出校验**：要求全部安全判断字段存在且类型正确；字段缺失、解析异常或包含未知标签 ID 时强制降级为仅分类，严禁自动已读与归档。
+  - **密钥域名绑定与防重定向**：API Key 与服务商域名绑定（更换域名须重新确认密钥），所有请求禁用未验证 HTTP 重定向（`followRedirects: false`），强化防 SSRF 校验与日志脱敏。
+  - **明确第三方 AI 数据授权与完整清除能力**：发送邮件语义至第三方 AI 前必须经过用户明确授权；提供停止自动分类、删除定时触发器、清除全部 API Key、重置配置及彻底清空插件用户数据功能（危险操作需二次确认）。
+  - **零副作用试运行**：试运行模式绝不修改 Gmail 邮件，也绝不创建任何 Gmail 标签。
+- **完整中英文 i18n**：自动识别 Gmail 语言，界面、默认标签名称、语义描述及 AI 分类依据与用户语言一致。
 
-## 为什么采用单项目每小时架构？
+## 本地自动化测试与 CI
 
-Google Workspace Add-on 官方限制可安装定时触发器的最小频率为 **每 1 小时一次（`everyHours(1)`）**。采用纯原生单项目架构后：
-
-- 彻底取消独立后台 Worker、跨项目通信、Web App 暴露和多余权限；
-- 直接使用 `PropertiesService.getUserProperties()` 与 `LockService.getUserLock()` 实现多用户天然隔离，完全符合 Google Workspace Marketplace 商店上架架构规范；
-- 日常后台每小时自动整理，紧急邮件打开即可在侧边栏一键立即分类，兼顾极简部署、低额度消耗与商店通用性。
-
-## 本地自动化测试
-
-无需安装第三方 npm 依赖（需 Node.js >= 18）：
+零外部 npm 依赖（需 Node.js >= 18），仓库已配置 [GitHub Actions CI](.github/workflows/ci.yml) 在 Node 20/22 自动运行 manifest 校验与 32 项自动化测试：
 
 ```bash
 npm test
 ```
 
-## 完整文档
+## 文档导航
 
-- [安装部署、个人测试与商店上架教程](docs/DEPLOYMENT_CN.md)
-- [Google Apps Script 权限、安全与平台限制说明](docs/PERMISSIONS_AND_SECURITY_CN.md)
+- [安装部署与商店上架教程](docs/DEPLOYMENT_CN.md)
+- [Google Workspace Marketplace 上架准备清单](docs/MARKETPLACE_CHECKLIST_CN.md)
+- [隐私政策草案（中英文）](docs/PRIVACY_POLICY_DRAFT.md)
+- [权限、安全与平台限制说明](docs/PERMISSIONS_AND_SECURITY_CN.md)
 - [OpenAI 兼容 API 配置与服务商说明](docs/API_GUIDE_CN.md)
 - [常见错误与排查方法](docs/TROUBLESHOOTING_CN.md)
 - [更新日志](CHANGELOG.md)

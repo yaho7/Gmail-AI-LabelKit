@@ -1,20 +1,24 @@
 /**
  * AI LabelKit - UITheme.gs
- * Shared visual theme, safe HTML formatting, Material icons, navigation bar,
- * and step progress helpers for Gmail native CardService UI.
+ * UI/UX 2.0 Global Design System for Google Workspace Add-on (Gmail).
+ * - Brand: AI LabelKit | Smart Labels. Clean Inbox.
+ * - Primary: #2563EB, Success: #16A34A, Warning: #D97706, Danger: #DC2626
+ * - Accessible text-plus-color status indicators (never color-only)
+ * - Compatible with Gmail Light & Dark themes (no heavy fixed backgrounds)
+ * - Strictly uses officially supported CardService components
  */
 
 var UITheme = (function () {
   var COLORS = {
-    PRIMARY: '#1A73E8',
-    SUCCESS: '#137333',
-    WARNING: '#B06000',
-    DANGER: '#C5221F',
-    MUTED: '#5F6368',
-    INK: '#202124'
+    PRIMARY: '#2563EB',
+    PRIMARY_DARK: '#1D4ED8',
+    SUCCESS: '#16A34A',
+    WARNING: '#D97706',
+    DANGER: '#DC2626',
+    MUTED: '#64748B'
   };
 
-  var LOGO_URL = 'https://www.gstatic.com/images/icons/material/system/1x/label_black_48dp.png';
+  var LOGO_URL = 'https://raw.githubusercontent.com/yaho7/Gmail-AI-LabelKit/main/assets/logo.png';
 
   function esc(str) {
     return String(str === null || str === undefined ? '' : str)
@@ -23,9 +27,9 @@ var UITheme = (function () {
       .replace(/>/g, '&gt;');
   }
 
-  function colorText(text, hexColor, bold) {
+  function colorText(text, hexColor, boldFlag) {
     var safe = esc(text);
-    var inner = bold ? '<b>' + safe + '</b>' : safe;
+    var inner = boldFlag ? '<b>' + safe + '</b>' : safe;
     return '<font color="' + hexColor + '">' + inner + '</font>';
   }
 
@@ -37,15 +41,27 @@ var UITheme = (function () {
     return colorText(text, COLORS.MUTED, false);
   }
 
-  function badge(text, hexColor) {
-    return colorText('● ' + text, hexColor, true);
+  /**
+   * Accessible status pill combining explicit symbol + label + semantic color.
+   */
+  function statusBadge(level, label) {
+    if (level === 'success') return colorText('✓ ' + label, COLORS.SUCCESS, true);
+    if (level === 'warning') return colorText('! ' + label, COLORS.WARNING, true);
+    if (level === 'danger') return colorText('✕ ' + label, COLORS.DANGER, true);
+    if (level === 'primary') return colorText('● ' + label, COLORS.PRIMARY, true);
+    return colorText('○ ' + label, COLORS.MUTED, true);
   }
 
-  function levelBadge(level, lang) {
-    var label = I18n.formatLevelName(level, lang);
-    if (level === 'auto_archive') return colorText(label, COLORS.SUCCESS, true);
-    if (level === 'silent_read') return colorText(label, COLORS.WARNING, true);
-    return colorText(label, COLORS.PRIMARY, false);
+  function levelTag(automationLevel, lang) {
+    var text = I18n.formatLevelShort(automationLevel, lang);
+    if (automationLevel === 'auto_archive') return colorText(text, COLORS.SUCCESS, false);
+    if (automationLevel === 'silent_read') return colorText(text, COLORS.WARNING, false);
+    return colorText(text, COLORS.PRIMARY, false);
+  }
+
+  function gmailColorDot(hexColor) {
+    if (!hexColor || !/^#[0-9a-fA-F]{6}$/.test(hexColor)) return '';
+    return '<font color="' + hexColor + '">●</font> ';
   }
 
   function icon(iconEnum) {
@@ -63,15 +79,26 @@ var UITheme = (function () {
     return h;
   }
 
+  function emptyState(text) {
+    return CardService.newTextParagraph().setText(muted(text));
+  }
+
+  function noticeBanner(kind, text) {
+    var col = kind === 'error' ? COLORS.DANGER : (kind === 'success' ? COLORS.SUCCESS : COLORS.WARNING);
+    var prefix = kind === 'error' ? '✕ ' : (kind === 'success' ? '✓ ' : '! ');
+    return CardService.newTextParagraph().setText(colorText(prefix + text, col, true));
+  }
+
   /**
-   * Compact 3-tab navigation bar (Home | Labels | Settings).
+   * Clean 3-tab root navigation bar (Home | Labels | Settings).
+   * Always replaces the root card to prevent duplicate card stacks.
    */
   function buildNavSection(activeTab, lang) {
     var t = function (k, v) { return I18n.t(k, lang, v); };
 
-    function makeTabBtn(tabId, label, fnName) {
+    function tabBtn(tabId, text, fnName) {
       var btn = CardService.newTextButton()
-        .setText(label)
+        .setText(text)
         .setOnClickAction(CardService.newAction().setFunctionName(fnName));
       if (activeTab === tabId) {
         btn.setTextButtonStyle(CardService.TextButtonStyle.FILLED)
@@ -82,39 +109,56 @@ var UITheme = (function () {
 
     return CardService.newCardSection()
       .addWidget(CardService.newButtonSet()
-        .addButton(makeTabBtn('home', t('navHome'), 'onOpenHomeAction'))
-        .addButton(makeTabBtn('labels', t('navLabels'), 'onOpenLabelsAction'))
-        .addButton(makeTabBtn('settings', t('navSettings'), 'onOpenSettingsAction')));
+        .addButton(tabBtn('home', t('navHome'), 'onOpenHomeAction'))
+        .addButton(tabBtn('labels', t('navLabels'), 'onOpenLabelsAction'))
+        .addButton(tabBtn('settings', t('navSettings'), 'onOpenSettingsAction')));
   }
 
-  /**
-   * 3-step visual progress bar for first-time onboarding.
-   */
   function buildStepIndicator(currentStep, lang) {
     var steps = lang === 'en'
-      ? ['1. Connect AI', '2. Labels', '3. Start']
-      : ['1. 连接 AI', '2. 标签方案', '3. 启动'];
-
-    var rendered = [];
+      ? ['1. API', '2. Labels', '3. Enable']
+      : ['1. 连接 AI', '2. 确认标签', '3. 启用'];
+    var parts = [];
     for (var i = 0; i < steps.length; i++) {
       var num = i + 1;
-      if (num < currentStep) {
-        rendered.push(colorText('✓ ' + steps[i], COLORS.SUCCESS, true));
-      } else if (num === currentStep) {
-        rendered.push(colorText('● ' + steps[i], COLORS.PRIMARY, true));
-      } else {
-        rendered.push(colorText(steps[i], COLORS.MUTED, false));
-      }
+      if (num < currentStep) parts.push(colorText('✓ ' + steps[i], COLORS.SUCCESS, true));
+      else if (num === currentStep) parts.push(colorText('● ' + steps[i], COLORS.PRIMARY, true));
+      else parts.push(muted(steps[i]));
     }
-
-    return CardService.newTextParagraph().setText(rendered.join('  ›  '));
+    return CardService.newTextParagraph().setText(parts.join('  ›  '));
   }
 
-  function fixedFooter(primaryBtn, secondaryBtn) {
+  function toggleRow(label, fieldName, selected, bottomHint) {
+    var w = CardService.newDecoratedText()
+      .setText(esc(label))
+      .setWrapText(true)
+      .setSwitchControl(CardService.newSwitch()
+        .setFieldName(fieldName)
+        .setValue('true')
+        .setSelected(Boolean(selected)));
+    if (bottomHint) {
+      w.setBottomLabel(bottomHint);
+    }
+    return w;
+  }
+
+  function navListItem(title, subtitle, iconEnum, fnName, params) {
+    var action = CardService.newAction().setFunctionName(fnName);
+    if (params) action.setParameters(params);
+    var w = CardService.newDecoratedText()
+      .setText(bold(title))
+      .setWrapText(true)
+      .setOnClickAction(action);
+    if (iconEnum) w.setStartIcon(icon(iconEnum));
+    if (subtitle) w.setBottomLabel(subtitle);
+    return w;
+  }
+
+  function fixedFooter(primaryBtn, secondaryBtn, dangerPrimary) {
     var footer = CardService.newFixedFooter();
     if (primaryBtn) {
       primaryBtn.setTextButtonStyle(CardService.TextButtonStyle.FILLED)
-        .setBackgroundColor(COLORS.PRIMARY);
+        .setBackgroundColor(dangerPrimary ? COLORS.DANGER : COLORS.PRIMARY);
       footer.setPrimaryButton(primaryBtn);
     }
     if (secondaryBtn) {
@@ -125,16 +169,22 @@ var UITheme = (function () {
 
   return {
     COLORS: COLORS,
+    LOGO_URL: LOGO_URL,
     esc: esc,
     colorText: colorText,
     bold: bold,
     muted: muted,
-    badge: badge,
-    levelBadge: levelBadge,
+    statusBadge: statusBadge,
+    levelTag: levelTag,
+    gmailColorDot: gmailColorDot,
     icon: icon,
     header: header,
+    emptyState: emptyState,
+    noticeBanner: noticeBanner,
     buildNavSection: buildNavSection,
     buildStepIndicator: buildStepIndicator,
+    toggleRow: toggleRow,
+    navListItem: navListItem,
     fixedFooter: fixedFooter
   };
 })();

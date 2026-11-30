@@ -120,6 +120,7 @@ function createGasEnv(options = {}) {
   const state = {
     profileHistoryId: options.profileHistoryId || '1000',
     historyRecords: options.historyRecords || [],
+    historyListHandler: options.historyListHandler || null,
     historyExpired: Boolean(options.historyExpired),
     labels: options.labels ? JSON.parse(JSON.stringify(options.labels)) : [
       { id: 'INBOX', name: 'INBOX', type: 'system' },
@@ -132,6 +133,7 @@ function createGasEnv(options = {}) {
     messages: options.messages ? JSON.parse(JSON.stringify(options.messages)) : {},
     threads: options.threads ? JSON.parse(JSON.stringify(options.threads)) : {},
     modifyCalls: [],
+    labelCreateCalls: [],
     urlFetchCalls: [],
     urlFetchHandler: options.urlFetchHandler || null,
     userLocale: options.userLocale || 'zh-CN'
@@ -221,6 +223,7 @@ function createGasEnv(options = {}) {
         list: () => ({ labels: state.labels.map((l) => Object.assign({}, l)) }),
         create: (body) => {
           const lbl = { id: 'Label_' + (labelCounter++), name: body.name, type: 'user' };
+          state.labelCreateCalls.push(body.name);
           state.labels.push(lbl);
           return Object.assign({}, lbl);
         },
@@ -233,6 +236,9 @@ function createGasEnv(options = {}) {
       },
       History: {
         list: (_userId, opts) => {
+          if (state.historyListHandler) {
+            return state.historyListHandler(opts);
+          }
           if (state.historyExpired) {
             throw new Error('GoogleJsonResponseException: API call to gmail.users.history.list failed with error 404: notFound');
           }

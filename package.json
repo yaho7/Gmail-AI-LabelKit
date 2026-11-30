@@ -1,6 +1,6 @@
 {
   "name": "ai-labelkit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "AI LabelKit – Smart Email Labeling for Gmail (Google Apps Script + Workspace Add-on)",
   "private": true,
   "scripts": {

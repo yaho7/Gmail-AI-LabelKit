@@ -96,7 +96,7 @@ var ConfigManager = (function () {
 
   function getDefaultConfig() {
     return {
-      version: '0.1.0',
+      version: '0.2.0',
       language: 'zh-CN',
       enabled: false,
       checkIntervalHours: 1, // Default: every 1 hour (Google Workspace Add-on native trigger minimum)
@@ -135,6 +135,16 @@ var ConfigManager = (function () {
         maxTokens: 300,
         temperature: 0.1
       },
+      aiDataConsent: {
+        accepted: false,
+        acceptedAt: '',
+        consentedHost: ''
+      },
+      apiHealth: {
+        testedOk: false,
+        lastErrorCode: '',
+        checkedAt: ''
+      },
       backupApi: {
         enabled: false,
         authorizedByUser: false,
@@ -155,6 +165,8 @@ var ConfigManager = (function () {
     }
     var merged = Object.assign({}, defaults, saved);
     merged.api = Object.assign({}, defaults.api, saved.api || {});
+    merged.aiDataConsent = Object.assign({}, defaults.aiDataConsent, saved.aiDataConsent || {});
+    merged.apiHealth = Object.assign({}, defaults.apiHealth, saved.apiHealth || {});
     merged.backupApi = Object.assign({}, defaults.backupApi, saved.backupApi || {});
     merged.labels = Array.isArray(saved.labels) ? saved.labels : [];
     merged.excludedSenders = Array.isArray(saved.excludedSenders) ? saved.excludedSenders : [];
@@ -169,6 +181,8 @@ var ConfigManager = (function () {
     var next = Object.assign({}, base, stripSensitiveFields(input || {}));
 
     next.api = Object.assign({}, base.api, stripSensitiveFields((input && input.api) || {}));
+    next.aiDataConsent = Object.assign({}, base.aiDataConsent || { accepted: false, acceptedAt: '', consentedHost: '' }, stripSensitiveFields((input && input.aiDataConsent) || {}));
+    next.apiHealth = Object.assign({}, base.apiHealth || { testedOk: false, lastErrorCode: '', checkedAt: '' }, stripSensitiveFields((input && input.apiHealth) || {}));
     next.backupApi = Object.assign({}, base.backupApi, stripSensitiveFields((input && input.backupApi) || {}));
 
     next.language = (next.language === 'en') ? 'en' : 'zh-CN';
@@ -248,7 +262,9 @@ var ConfigManager = (function () {
             enabled: Boolean(l.enabled),
             automationLevel: level,
             isDefault: Boolean(l.isDefault),
-            protectedCategory: Boolean(l.protectedCategory)
+            protectedCategory: Boolean(l.protectedCategory),
+            colorBg: l.colorBg ? String(l.colorBg) : '',
+            colorText: l.colorText ? String(l.colorText) : ''
           };
         });
     } else {
@@ -322,6 +338,26 @@ var ConfigManager = (function () {
     return out;
   }
 
+  function recordApiHealth(ok, errorCode) {
+    return saveConfig({
+      apiHealth: {
+        testedOk: Boolean(ok),
+        lastErrorCode: ok ? '' : String(errorCode || 'api_error'),
+        checkedAt: new Date().toISOString()
+      }
+    });
+  }
+
+  function recordAiDataConsent(accepted, host) {
+    return saveConfig({
+      aiDataConsent: {
+        accepted: Boolean(accepted),
+        acceptedAt: accepted ? new Date().toISOString() : '',
+        consentedHost: accepted ? String(host || '') : ''
+      }
+    });
+  }
+
   return {
     ALLOWED_INTERVAL_HOURS: ALLOWED_INTERVAL_HOURS,
     ALLOWED_MODES: ALLOWED_MODES,
@@ -332,6 +368,8 @@ var ConfigManager = (function () {
     getDefaultConfig: getDefaultConfig,
     getConfig: getConfig,
     saveConfig: saveConfig,
+    recordApiHealth: recordApiHealth,
+    recordAiDataConsent: recordAiDataConsent,
     validateAndNormalizeConfig: validateAndNormalizeConfig,
     stripSensitiveFields: stripSensitiveFields,
     exportSafeConfig: exportSafeConfig,

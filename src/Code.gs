@@ -1,9 +1,9 @@
 /**
  * AI LabelKit - Code.gs
  * Top-level entrypoints for the Google Workspace Gmail Add-on:
- * - Homepage & Contextual Message Triggers
+ * - Homepage & Contextual Message Triggers (NEVER call AI on open)
  * - Hourly Background Time-Driven Trigger (runScheduledCheck)
- * - All CardService UI Action Handlers
+ * - Clean root navigation (popToRoot + updateCard) & all CardService action handlers
  */
 
 // ============================================================
@@ -30,39 +30,35 @@ function onGmailMessageOpen(e) {
   return HomeUI.buildMessageContextCard(messageId, lang, null);
 }
 
-/**
- * Hourly installable trigger handler (everyHours: 1..24).
- */
 function runScheduledCheck() {
   return Scheduler.runScheduledCheck({ manualTrigger: false });
 }
 
 // ============================================================
-// 2. Navigation Actions
+// 2. Root Tab Navigation & Universal Actions (no duplicate stacks)
 // ============================================================
 
 function onOpenHomeAction(e) {
   var lang = I18n.resolveLanguage(e);
   return CardService.newActionResponseBuilder()
-    .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildHomeCard(lang)))
+    .setNavigation(CardService.newNavigation().popToRoot().updateCard(HomeUI.buildHomeCard(lang)))
     .build();
 }
 
 function onOpenLabelsAction(e) {
   var lang = I18n.resolveLanguage(e);
   return CardService.newActionResponseBuilder()
-    .setNavigation(CardService.newNavigation().updateCard(LabelsUI.buildLabelsCard(lang)))
+    .setNavigation(CardService.newNavigation().popToRoot().updateCard(LabelsUI.buildLabelsCard(lang, 'all', 0)))
     .build();
 }
 
 function onOpenSettingsAction(e) {
   var lang = I18n.resolveLanguage(e);
   return CardService.newActionResponseBuilder()
-    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildSettingsCard(lang)))
+    .setNavigation(CardService.newNavigation().popToRoot().updateCard(SettingsUI.buildSettingsCard(lang)))
     .build();
 }
 
-// Universal actions (from the add-on 3-dot menu) must return UniversalActionResponse
 function onUniversalHomeAction(e) {
   var lang = I18n.resolveLanguage(e);
   return CardService.newUniversalActionResponseBuilder()
@@ -73,7 +69,7 @@ function onUniversalHomeAction(e) {
 function onUniversalLabelsAction(e) {
   var lang = I18n.resolveLanguage(e);
   return CardService.newUniversalActionResponseBuilder()
-    .displayAddOnCards([LabelsUI.buildLabelsCard(lang)])
+    .displayAddOnCards([LabelsUI.buildLabelsCard(lang, 'all', 0)])
     .build();
 }
 
@@ -94,15 +90,17 @@ function onToggleAutoClassify(e) {
   var wantEnabled = form.auto_enabled === 'true';
   var cfg = ConfigManager.getConfig();
 
-  if (wantEnabled && (!Security.hasPrimaryApiKey() || !cfg.api.model)) {
-    return CardService.newActionResponseBuilder()
-      .setNotification(CardService.newNotification().setText(I18n.t('apiKeyRequiredMsg', lang)))
-      .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildHomeCard(lang)))
-      .build();
-  }
-
-  if (wantEnabled && !StateManager.isInitialized()) {
-    Scheduler.initializeBaseline();
+  if (wantEnabled) {
+    var binding = Security.checkKeyHostBinding(cfg.api.baseUrl, false);
+    if (!Security.hasPrimaryApiKey() || !cfg.api.model || !binding.ok || !cfg.aiDataConsent || !cfg.aiDataConsent.accepted) {
+      return CardService.newActionResponseBuilder()
+        .setNotification(CardService.newNotification().setText(I18n.t('needValidApiMsg', lang)))
+        .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildHomeCard(lang)))
+        .build();
+    }
+    if (!StateManager.isInitialized()) {
+      Scheduler.initializeBaseline({ dryRun: cfg.dryRun });
+    }
   }
 
   var updated = ConfigManager.saveConfig({ enabled: wantEnabled });
@@ -138,15 +136,27 @@ function onManualClassifyMessage(e) {
     dryRun: isDryRun
   });
 
-  var note = result.status === 'error'
-    ? (result.error || 'Error')
+  var note = (result.status === 'error' || result.status === 'locked' || result.status === 'deferred_budget')
+    ? (result.error || result.message || 'Error')
     : ((result.matchedLabelNames && result.matchedLabelNames.length > 0)
-      ? (isDryRun ? '[Dry-Run] ' : '') + result.matchedLabelNames.join(', ')
+      ? (isDryRun ? '[' + I18n.t('statusDryRunTag', lang) + '] ' : '') + result.matchedLabelNames.join(', ')
       : I18n.t('manualNoMatch', lang));
 
   return CardService.newActionResponseBuilder()
     .setNotification(CardService.newNotification().setText(note))
     .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildMessageContextCard(messageId, lang, result)))
+    .build();
+}
+
+function onAddAiSkipLabelAction(e) {
+  var lang = I18n.resolveLanguage(e);
+  var messageId = (e && e.parameters && e.parameters.messageId) || '';
+  if (messageId) {
+    LabelManager.addSkipLabelToMessage(messageId);
+  }
+  return CardService.newActionResponseBuilder()
+    .setNotification(CardService.newNotification().setText(I18n.t('aiSkipAddedMsg', lang)))
+    .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildMessageContextCard(messageId, lang, null)))
     .build();
 }
 
@@ -165,7 +175,16 @@ function onOnboardingLanguageChange(e) {
   var form = (e && e.formInput) || {};
   var newLang = form.language === 'en' ? 'en' : 'zh-CN';
   var newStyle = newLang === 'en' ? 'en' : 'zh';
-  ConfigManager.saveConfig({ language: newLang, labelNamingStyle: newStyle });
+  // Preserve unsaved URL/model inputs when switching language
+  ConfigManager.saveConfig({
+    language: newLang,
+    labelNamingStyle: newStyle,
+    api: {
+      provider: form.provider || undefined,
+      baseUrl: form.baseUrl !== undefined ? form.baseUrl : undefined,
+      model: form.model !== undefined ? form.model : undefined
+    }
+  });
   return CardService.newActionResponseBuilder()
     .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildOnboardingStep1Card(newLang)))
     .build();
@@ -192,32 +211,45 @@ function onOnboardingProviderChange(e) {
 
 function onOnboardingStep1Submit(e) {
   var form = (e && e.formInput) || {};
-  var params = (e && e.parameters) || {};
   var lang = form.language === 'en' ? 'en' : (form.language === 'zh-CN' ? 'zh-CN' : I18n.resolveLanguage(e));
   var defaultStyle = lang === 'en' ? 'en' : 'zh';
+  var baseUrl = String(form.baseUrl || '').trim();
+  var model = String(form.model || '').trim();
 
   if (form.apiKey && String(form.apiKey).trim()) {
-    Security.setPrimaryApiKey(form.apiKey);
+    Security.setPrimaryApiKey(form.apiKey, baseUrl);
   }
 
+  var consentAccepted = form.aiDataConsent === 'true';
   ConfigManager.saveConfig({
     language: lang,
     labelNamingStyle: defaultStyle,
     api: {
       provider: form.provider || 'openai',
-      baseUrl: form.baseUrl || '',
-      model: form.model || ''
+      baseUrl: baseUrl,
+      model: model
     }
   });
+  ConfigManager.recordAiDataConsent(consentAccepted, Security.safeExtractHost(baseUrl));
 
-  if (params.testConnection === 'true') {
-    var testRes = AIService.testConnection();
-    if (!testRes.ok) {
-      return CardService.newActionResponseBuilder()
-        .setNotification(CardService.newNotification().setText(testRes.message))
-        .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildOnboardingStep1Card(lang, '⚠️ ' + testRes.message)))
-        .build();
-    }
+  if (!consentAccepted) {
+    return CardService.newActionResponseBuilder()
+      .setNotification(CardService.newNotification().setText(I18n.t('consentRequiredMsg', lang)))
+      .setNavigation(CardService.newNavigation().updateCard(
+        HomeUI.buildOnboardingStep1Card(lang, I18n.t('consentRequiredMsg', lang))
+      ))
+      .build();
+  }
+
+  // Test connection is required before enabling automation in onboarding
+  var testRes = AIService.testConnection();
+  if (!testRes.ok) {
+    return CardService.newActionResponseBuilder()
+      .setNotification(CardService.newNotification().setText(testRes.message))
+      .setNavigation(CardService.newNavigation().updateCard(
+        HomeUI.buildOnboardingStep1Card(lang, testRes.message)
+      ))
+      .build();
   }
 
   return CardService.newActionResponseBuilder()
@@ -237,7 +269,7 @@ function onOpenOnboardingStep2(e) {
 
 function onOnboardingComplete(e) {
   var lang = I18n.resolveLanguage(e);
-  Scheduler.initializeBaseline();
+  Scheduler.initializeBaseline({ dryRun: false });
   var cfg = ConfigManager.saveConfig({ enabled: true });
   Scheduler.syncTrigger(true, cfg.checkIntervalHours);
 
@@ -248,20 +280,44 @@ function onOnboardingComplete(e) {
 }
 
 // ============================================================
-// 5. Labels Management Actions
+// 5. Labels Management Actions (with filter & pagination)
 // ============================================================
+
+function onLabelsFilterChange(e) {
+  var lang = I18n.resolveLanguage(e);
+  var filter = (e && e.formInput && e.formInput.labelFilter) || 'all';
+  return CardService.newActionResponseBuilder()
+    .setNavigation(CardService.newNavigation().updateCard(LabelsUI.buildLabelsCard(lang, filter, 0)))
+    .build();
+}
+
+function onLabelsPageChange(e) {
+  var lang = I18n.resolveLanguage(e);
+  var params = (e && e.parameters) || {};
+  return CardService.newActionResponseBuilder()
+    .setNavigation(CardService.newNavigation().updateCard(
+      LabelsUI.buildLabelsCard(lang, params.filter || 'all', parseInt(params.page, 10) || 0)
+    ))
+    .build();
+}
 
 function onSyncLabelsAction(e) {
   var lang = I18n.resolveLanguage(e);
   var res = LabelManager.syncLabelsWithGmail();
   var msg = I18n.t('labelsSyncedMsg', lang, {
     renamed: res.renamedCount,
-    added: res.addedCount,
-    missing: res.missingCount
+    added: res.addedCount
   });
   return CardService.newActionResponseBuilder()
     .setNotification(CardService.newNotification().setText(msg))
-    .setNavigation(CardService.newNavigation().updateCard(LabelsUI.buildLabelsCard(lang)))
+    .setNavigation(CardService.newNavigation().updateCard(LabelsUI.buildLabelsCard(lang, 'all', 0)))
+    .build();
+}
+
+function onOpenLabelOptionsAction(e) {
+  var lang = I18n.resolveLanguage(e);
+  return CardService.newActionResponseBuilder()
+    .setNavigation(CardService.newNavigation().pushCard(LabelsUI.buildLabelOptionsCard(lang)))
     .build();
 }
 
@@ -284,7 +340,7 @@ function onSaveLabelDetailAction(e) {
   });
   return CardService.newActionResponseBuilder()
     .setNotification(CardService.newNotification().setText(I18n.t('savedOk', lang)))
-    .setNavigation(CardService.newNavigation().popCard().updateCard(LabelsUI.buildLabelsCard(lang)))
+    .setNavigation(CardService.newNavigation().popCard().updateCard(LabelsUI.buildLabelsCard(lang, 'all', 0)))
     .build();
 }
 
@@ -302,7 +358,7 @@ function onCreateCustomLabelAction(e) {
     LabelManager.addCustomLabel(form.newLabelName, form.newLabelDesc, form.automationLevel || 'label_only');
     return CardService.newActionResponseBuilder()
       .setNotification(CardService.newNotification().setText(I18n.t('labelCreatedMsg', lang)))
-      .setNavigation(CardService.newNavigation().popCard().updateCard(LabelsUI.buildLabelsCard(lang)))
+      .setNavigation(CardService.newNavigation().popToRoot().updateCard(LabelsUI.buildLabelsCard(lang, 'all', 0)))
       .build();
   } catch (err) {
     return CardService.newActionResponseBuilder()
@@ -355,12 +411,12 @@ function onConfirmInitPlanAction(e) {
 
   return CardService.newActionResponseBuilder()
     .setNotification(CardService.newNotification().setText(I18n.t('savedOk', lang)))
-    .setNavigation(CardService.newNavigation().popCard().updateCard(LabelsUI.buildLabelsCard(lang)))
+    .setNavigation(CardService.newNavigation().popToRoot().updateCard(LabelsUI.buildLabelsCard(lang, 'all', 0)))
     .build();
 }
 
 // ============================================================
-// 6. Settings, Advanced, Batch, Logs, Backup, Import/Export Actions
+// 6. Settings & Advanced Tool Secondary Card Actions
 // ============================================================
 
 function onSettingsProviderChange(e) {
@@ -386,21 +442,24 @@ function onSaveBasicSettingsAction(e) {
   var form = (e && e.formInput) || {};
   var cfg = ConfigManager.getConfig();
   var newLang = form.language === 'en' ? 'en' : 'zh-CN';
+  var baseUrl = String(form.baseUrl || '').trim();
 
-  // Keep label naming style aligned with language change unless user explicitly chose bilingual
   var nextStyle = cfg.labelNamingStyle;
   if (newLang !== cfg.language && cfg.labelNamingStyle !== 'bilingual') {
     nextStyle = newLang === 'en' ? 'en' : 'zh';
   }
 
+  // Bind new API Key strictly to the target Base URL host
   if (form.apiKey && String(form.apiKey).trim()) {
-    Security.setPrimaryApiKey(form.apiKey);
+    Security.setPrimaryApiKey(form.apiKey, baseUrl);
+    if (cfg.aiDataConsent && cfg.aiDataConsent.accepted) {
+      ConfigManager.recordAiDataConsent(true, Security.safeExtractHost(baseUrl));
+    }
   }
 
   var chosenModel = (form.pickedModel && String(form.pickedModel).trim())
     ? String(form.pickedModel).trim()
     : String(form.model || '').trim();
-
   var nextHours = parseInt(form.checkIntervalHours, 10) || cfg.checkIntervalHours;
 
   var saved = ConfigManager.saveConfig({
@@ -409,7 +468,7 @@ function onSaveBasicSettingsAction(e) {
     checkIntervalHours: nextHours,
     api: {
       provider: form.provider || cfg.api.provider,
-      baseUrl: form.baseUrl || '',
+      baseUrl: baseUrl,
       model: chosenModel
     }
   });
@@ -422,63 +481,104 @@ function onSaveBasicSettingsAction(e) {
     Scheduler.syncTrigger(true, saved.checkIntervalHours);
   }
 
+  var binding = Security.checkKeyHostBinding(saved.api.baseUrl, false);
+  var banner = (!binding.ok && binding.hostMismatch)
+    ? {
+      kind: 'warning',
+      text: I18n.t('apiKeyHostChangedWarn', newLang, {
+        newHost: binding.targetHost || '-',
+        oldHost: binding.boundHost || '-'
+      })
+    }
+    : { kind: 'success', text: I18n.t('savedOk', newLang) };
+
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(I18n.t('savedOk', newLang)))
-    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildSettingsCard(newLang)))
+    .setNotification(CardService.newNotification().setText(banner.text))
+    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildSettingsCard(newLang, banner)))
     .build();
 }
 
 function onTestConnectionAction(e) {
   var lang = I18n.resolveLanguage(e);
   var form = (e && e.formInput) || {};
-  if (form.apiKey && String(form.apiKey).trim()) {
-    Security.setPrimaryApiKey(form.apiKey);
+  var cfg = ConfigManager.getConfig();
+  var baseUrl = String(form.baseUrl || cfg.api.baseUrl || '').trim();
+  var typedKey = form.apiKey && String(form.apiKey).trim() ? String(form.apiKey).trim() : '';
+
+  if (typedKey) {
+    Security.setPrimaryApiKey(typedKey, baseUrl);
   }
+
   var chosenModel = (form.pickedModel && String(form.pickedModel).trim())
     ? String(form.pickedModel).trim()
-    : String(form.model || '').trim();
+    : String(form.model || cfg.api.model || '').trim();
 
   var res = AIService.testConnection({
-    baseUrl: form.baseUrl || undefined,
-    model: chosenModel || undefined
+    baseUrl: baseUrl,
+    model: chosenModel
   });
 
+  var banner = { kind: res.ok ? 'success' : 'error', text: res.message };
   return CardService.newActionResponseBuilder()
     .setNotification(CardService.newNotification().setText(res.message))
-    .setNavigation(CardService.newNavigation().updateCard(
-      SettingsUI.buildSettingsCard(lang, (res.ok ? '✅ ' : '⚠️ ') + res.message)
-    ))
+    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildSettingsCard(lang, banner)))
     .build();
 }
 
 function onFetchModelsAction(e) {
   var lang = I18n.resolveLanguage(e);
   var form = (e && e.formInput) || {};
+  var cfg = ConfigManager.getConfig();
+  var baseUrl = String(form.baseUrl || cfg.api.baseUrl || '').trim();
+
   if (form.apiKey && String(form.apiKey).trim()) {
-    Security.setPrimaryApiKey(form.apiKey);
+    Security.setPrimaryApiKey(form.apiKey, baseUrl);
   }
-  var res = AIService.fetchModels({ baseUrl: form.baseUrl || undefined });
+
+  var res = AIService.fetchModels({ baseUrl: baseUrl });
+  var banner = { kind: res.ok ? 'success' : 'warning', text: res.message };
   return CardService.newActionResponseBuilder()
     .setNotification(CardService.newNotification().setText(res.message))
-    .setNavigation(CardService.newNavigation().updateCard(
-      SettingsUI.buildSettingsCard(lang, (res.ok ? '✅ ' : 'ℹ️ ') + res.message)
-    ))
+    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildSettingsCard(lang, banner)))
     .build();
 }
 
-function onClearApiKeyAction(e) {
+// --- Advanced Tool: Usage & Budget ---
+
+function onOpenUsageBudgetAction(e) {
   var lang = I18n.resolveLanguage(e);
-  Security.setPrimaryApiKey('');
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(I18n.t('keyClearedMsg', lang)))
-    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildSettingsCard(lang)))
+    .setNavigation(CardService.newNavigation().pushCard(SettingsUI.buildUsageBudgetCard(lang)))
     .build();
 }
 
-function onSaveAdvancedSettingsAction(e) {
+function onSaveUsageBudgetAction(e) {
   var lang = I18n.resolveLanguage(e);
   var form = (e && e.formInput) || {};
+  ConfigManager.saveConfig({
+    dailyTokenBudget: form.dailyTokenBudget,
+    maxBodyChars: form.maxBodyChars,
+    bufferSeconds: form.bufferSeconds
+  });
+  return CardService.newActionResponseBuilder()
+    .setNotification(CardService.newNotification().setText(I18n.t('savedOk', lang)))
+    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildUsageBudgetCard(lang)))
+    .build();
+}
 
+// --- Advanced Tool: Privacy & Safety ---
+
+function onOpenPrivacySecurityAction(e) {
+  var lang = I18n.resolveLanguage(e);
+  return CardService.newActionResponseBuilder()
+    .setNavigation(CardService.newNavigation().pushCard(SettingsUI.buildPrivacySecurityCard(lang)))
+    .build();
+}
+
+function onSavePrivacySecurityAction(e) {
+  var lang = I18n.resolveLanguage(e);
+  var form = (e && e.formInput) || {};
+  var cfg = ConfigManager.getConfig();
   ConfigManager.saveConfig({
     dryRun: form.dryRun === 'true',
     allowMultiLabel: form.allowMultiLabel === 'true',
@@ -488,23 +588,21 @@ function onSaveAdvancedSettingsAction(e) {
     sensitiveEmailExclusion: form.sensitiveEmailExclusion === 'true',
     addNeedsReviewLabel: form.addNeedsReviewLabel === 'true',
     shortReplyContextEnabled: form.shortReplyContextEnabled === 'true',
-    maxBodyChars: form.maxBodyChars,
-    bufferSeconds: form.bufferSeconds,
-    dailyTokenBudget: form.dailyTokenBudget,
     excludedSenders: form.excludedSenders || '',
     customPrompt: form.customPrompt || '',
     api: {
       useJsonMode: form.useJsonMode === 'true'
     }
   });
+  ConfigManager.recordAiDataConsent(form.aiDataConsent === 'true', Security.safeExtractHost(cfg.api.baseUrl));
 
   return CardService.newActionResponseBuilder()
     .setNotification(CardService.newNotification().setText(I18n.t('savedOk', lang)))
-    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildSettingsCard(lang)))
+    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildPrivacySecurityCard(lang)))
     .build();
 }
 
-// --- Batch Actions ---
+// --- Advanced Tool: Historical Batch ---
 
 function onOpenBatchAction(e) {
   var lang = I18n.resolveLanguage(e);
@@ -573,7 +671,7 @@ function onBatchResetAction(e) {
     .build();
 }
 
-// --- Logs, Backup API, Import/Export Actions ---
+// --- Advanced Tool: Logs, Backup API, Import/Export ---
 
 function onOpenLogsAction(e) {
   var lang = I18n.resolveLanguage(e);
@@ -601,14 +699,15 @@ function onOpenBackupApiAction(e) {
 function onSaveBackupApiAction(e) {
   var lang = I18n.resolveLanguage(e);
   var form = (e && e.formInput) || {};
+  var backupUrl = String(form.backupBaseUrl || '').trim();
   if (form.backupApiKey && String(form.backupApiKey).trim()) {
-    Security.setBackupApiKey(form.backupApiKey);
+    Security.setBackupApiKey(form.backupApiKey, backupUrl);
   }
   ConfigManager.saveConfig({
     backupApi: {
       authorizedByUser: form.backupAuthorized === 'true',
       enabled: form.backupEnabled === 'true',
-      baseUrl: form.backupBaseUrl || '',
+      baseUrl: backupUrl,
       model: form.backupModel || ''
     }
   });
@@ -637,7 +736,82 @@ function onImportConfigAction(e) {
       .build();
   } catch (err) {
     return CardService.newActionResponseBuilder()
-      .setNotification(CardService.newNotification().setText('⚠️ ' + err.message))
+      .setNotification(CardService.newNotification().setText(err.message))
       .build();
   }
+}
+
+// --- Advanced Tool: Reset & Clear Plugin Data ---
+
+function onOpenResetDataAction(e) {
+  var lang = I18n.resolveLanguage(e);
+  return CardService.newActionResponseBuilder()
+    .setNavigation(CardService.newNavigation().pushCard(SettingsUI.buildResetDataCard(lang)))
+    .build();
+}
+
+function onStopAutomationAction(e) {
+  var lang = I18n.resolveLanguage(e);
+  Scheduler.stopAutomationAndDeleteTriggers();
+  var msg = I18n.t('stoppedAllMsg', lang);
+  return CardService.newActionResponseBuilder()
+    .setNotification(CardService.newNotification().setText(msg))
+    .setNavigation(CardService.newNavigation().updateCard(
+      SettingsUI.buildResetDataCard(lang, { kind: 'success', text: msg })
+    ))
+    .build();
+}
+
+function onClearAllApiKeysAction(e) {
+  var lang = I18n.resolveLanguage(e);
+  Security.clearAllApiKeys();
+  var msg = I18n.t('keysClearedMsg', lang);
+  return CardService.newActionResponseBuilder()
+    .setNotification(CardService.newNotification().setText(msg))
+    .setNavigation(CardService.newNavigation().updateCard(
+      SettingsUI.buildResetDataCard(lang, { kind: 'success', text: msg })
+    ))
+    .build();
+}
+
+function onResetConfigAction(e) {
+  var lang = I18n.resolveLanguage(e);
+  var form = (e && e.formInput) || {};
+  if (form.confirmDanger !== 'true') {
+    var warn = I18n.t('dangerConfirmRequired', lang);
+    return CardService.newActionResponseBuilder()
+      .setNotification(CardService.newNotification().setText(warn))
+      .setNavigation(CardService.newNavigation().updateCard(
+        SettingsUI.buildResetDataCard(lang, { kind: 'warning', text: warn })
+      ))
+      .build();
+  }
+  Scheduler.resetConfiguration();
+  var msg = I18n.t('configResetMsg', lang);
+  return CardService.newActionResponseBuilder()
+    .setNotification(CardService.newNotification().setText(msg))
+    .setNavigation(CardService.newNavigation().updateCard(
+      SettingsUI.buildResetDataCard(lang, { kind: 'success', text: msg })
+    ))
+    .build();
+}
+
+function onWipeAllDataAction(e) {
+  var lang = I18n.resolveLanguage(e);
+  var form = (e && e.formInput) || {};
+  if (form.confirmDanger !== 'true') {
+    var warn = I18n.t('dangerConfirmRequired', lang);
+    return CardService.newActionResponseBuilder()
+      .setNotification(CardService.newNotification().setText(warn))
+      .setNavigation(CardService.newNavigation().updateCard(
+        SettingsUI.buildResetDataCard(lang, { kind: 'warning', text: warn })
+      ))
+      .build();
+  }
+  Scheduler.wipeAllPluginData();
+  var msg = I18n.t('dataWipedMsg', lang);
+  return CardService.newActionResponseBuilder()
+    .setNotification(CardService.newNotification().setText(msg))
+    .setNavigation(CardService.newNavigation().popToRoot().updateCard(HomeUI.buildOnboardingStep1Card(lang)))
+    .build();
 }

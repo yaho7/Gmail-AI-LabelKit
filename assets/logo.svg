@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="AI LabelKit Logo">
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="#2563EB"/>
+  <!-- Minimalist geometric label tag -->
+  <path d="M36 42 C36 37.6 39.6 34 44 34 L67.5 34 C69.8 34 72 34.9 73.6 36.5 L94.5 57.4 C97.8 60.7 97.8 66.1 94.5 69.4 L71.4 92.5 C68.1 95.8 62.7 95.8 59.4 92.5 L38.5 71.6 C36.9 70 36 67.8 36 65.5 Z" fill="#FFFFFF"/>
+  <!-- Tag eyelet -->
+  <circle cx="51" cy="49" r="5.5" fill="#2563EB"/>
+  <!-- Four-point AI semantic spark -->
+  <path d="M71 58 L73.6 64.4 L80 67 L73.6 69.6 L71 76 L68.4 69.6 L62 67 L68.4 64.4 Z" fill="#2563EB"/>
+</svg>
