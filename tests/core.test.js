@@ -536,7 +536,7 @@ test('17. Full i18n: English locale generates English labels & descriptions, swi
   assert.equal(planEn.suggestedCreate.length, 10);
   const finEn = planEn.suggestedCreate.find((l) => l.key === 'finance');
   assert.equal(finEn.name, '💳 Finance');
-  assert.ok(finEn.description.includes('Bills, invoices, receipts'));
+  assert.ok(finEn.description.includes('financial mail'));
 
   env.ctx.LabelManager.applyInitializationPlan(planEn, 'ALL', []);
   const liveFinance = env.state.labels.find((l) => l.name === '💳 Finance');
@@ -560,5 +560,5 @@ test('17. Full i18n: English locale generates English labels & descriptions, swi
   assert.equal(liveRenamed.name, '💳 财务');
   const updatedCfg = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'finance');
   assert.equal(updatedCfg.name, '💳 财务');
-  assert.ok(updatedCfg.description.includes('银行账单'));
+  assert.ok(updatedCfg.description.includes('财务往来'));
 });

@@ -238,8 +238,8 @@ var LabelManager = (function () {
       nameZh: '财务',
       nameEn: 'Finance',
       legacyNamesZh: ['财务账单'],
-      descriptionZh: '银行账单、信用卡、发票、扣款、报销、税务及待支付/续费提醒',
-      descriptionEn: 'Bills, invoices, receipts, bank transactions, tax, and payment/renewal reminders',
+      descriptionZh: '需重点关注或处理的财务往来：待支付/逾期催缴、税务、报销审批、工资转账及大额/异常交易',
+      descriptionEn: 'Important or actionable financial mail: payment due, overdue notices, tax, reimbursements, payroll & unusual charges',
       aliases: ['财务', '财务账单', '账单', '发票', '报销', '银行', '付款', 'finance', 'billing', 'invoice', 'invoices', 'receipts', 'payment', 'payments', 'bank'],
       defaultColorId: 'green',
       protectedCategory: false
@@ -312,9 +312,9 @@ var LabelManager = (function () {
       nameEn: 'Updates',
       legacyNamesZh: ['系统通知', '系统动态'],
       legacyNamesEn: ['Notifications'],
-      descriptionZh: '常规系统通知、自动状态更新、服务常规提醒与自动确认（对应 Gmail 动态）',
-      descriptionEn: 'Routine system notifications, automated status updates, and confirmations (Gmail Updates)',
-      aliases: ['动态', '系统动态', '系统通知', '通知', '提醒', 'updates', 'notifications', 'notification', 'system'],
+      descriptionZh: '无需立即回复或紧急处理的自动化通知与状态动态：银行/信用卡电子月结单、常规消费/扣款回执、电子发票、服务状态更新与常规系统提醒（对应 Gmail 动态）',
+      descriptionEn: 'Automated non-urgent updates & confirmations: bank/credit-card monthly statements, routine payment receipts, e-invoices, status updates & system notices (Gmail Updates)',
+      aliases: ['动态', '系统动态', '系统通知', '通知', '提醒', '月结单', '对账单', '回执', 'updates', 'notifications', 'notification', 'statements', 'receipts', 'system'],
       defaultColorId: 'soft_blue',
       defaultGmailCategory: 'CATEGORY_UPDATES',
       protectedCategory: false
