@@ -120,7 +120,12 @@ var MailPreprocessor = (function () {
 
   function stripTrackingUrls(text) {
     if (!text) return '';
-    return text.replace(/https?:\/\/[^\s<>")\]]+/gi, function (url) {
+    // Collapse verbose Markdown links "[Visible Text](https://...)" -> "Visible Text" to cut SaaS/promo link noise
+    var collapsed = String(text).replace(/\[([^\[\]]{2,80})\]\((https?:\/\/[^)\s]+)\)/gi, function (_m, label) {
+      var cleanLabel = String(label || '').trim();
+      return /^https?:\/\//i.test(cleanLabel) ? '' : cleanLabel;
+    });
+    return collapsed.replace(/https?:\/\/[^\s<>")\]]+/gi, function (url) {
       var qIdx = url.indexOf('?');
       if (qIdx === -1) {
         return url.length > 100 ? url.slice(0, 80) + '...[trimmed]' : url;
@@ -191,6 +196,7 @@ var MailPreprocessor = (function () {
     if (!text) return '';
     var lines = text.split(/\r?\n/);
     var out = [];
+    var collectedChars = 0;
 
     var signatureStartPatterns = [
       /^--\s*$/,
@@ -200,12 +206,29 @@ var MailPreprocessor = (function () {
       /^发自我的\s*(iPhone|iPad|Android|手机|网易邮箱|QQ邮箱)/i
     ];
 
+    // Trailing promotional / cross-sell / app-download / social sections appended after main body
+    var trailingPromoCutoffPatterns = [
+      /^(?:猜你喜欢|为您推荐|为你推荐|精选推荐|热门推荐|更多推荐|更多精彩|更多优惠|发现更多|探索更多|推荐阅读|相关推荐|热门活动|限时福利|专属优惠|会员专享)[：:!\s]*$/,
+      /^(?:下载\s*(?:官方)?\s*(?:App|客户端)|扫码下载|关注我们|扫码关注|官方公众号|联系我们|关于我们|邀请好友(?:赢|得|享)?)[：:!\s]*$/i,
+      /^(?:recommended for you|you (?:may|might) also like|customers also (?:bought|viewed)|more from\b.{0,30}|explore more|discover more|featured (?:deals|offers|products)|special offers?(?: for you)?|top picks(?: for you)?|shop (?:more|now)|download (?:the|our) app|get the app|follow us|connect with us|stay connected|refer a friend|invite friends|share and earn)[：:!\s]*$/i
+    ];
+
+    // Hard boilerplate footer block start (everything following is legal/copyright/unsubscribe noise)
+    var footerBlockCutoffPatterns = [
+      /^(?:you are receiving this email because|this email was sent to|this is an automated (?:message|email)|please do not reply to this email)/i,
+      /^(?:本邮件由系统自动发送|此邮件为系统自动发送|请勿直接回复此邮件|您收到此邮件是因为|如您不想再收到)/,
+      /^(?:©|copyright\s*(?:©|\(c\))?)\s*\d{4}/i
+    ];
+
     var footerPatterns = [
       /(unsubscribe|opt[- ]out|manage (?:your )?(?:email )?preferences|update subscription preferences)/i,
       /(退订|取消订阅|不想再收到此类邮件|点击此处退订)/,
       /(you are receiving this email because|this email was sent to|all rights reserved|privacy policy\s*\|\s*terms)/i,
       /(confidentiality notice|this message and any attachments are confidential|本邮件及其附件包含保密信息)/i
     ];
+
+    // High-signal obligation/deadline keywords that must NEVER be accidentally cut off
+    var criticalActionRe = /(截止日期|截止时间|请于.{1,15}前|待支付|请支付|应付金额|账单到期|逾期|deadline|due\s+date|payment\s+due|amount\s+due|past\s+due)/i;
 
     for (var i = 0; i < lines.length; i++) {
       var trimmed = lines[i].trim();
@@ -221,6 +244,38 @@ var MailPreprocessor = (function () {
         if (isSig) break;
       }
 
+      // Cut off trailing promotional/cross-sell or legal footer blocks once main body has meaningful content
+      if (collectedChars >= 80 && out.length >= 2 && trimmed.length > 0) {
+        var hitTrailingCutoff = false;
+        if (trimmed.length <= 64) {
+          for (var pc = 0; pc < trailingPromoCutoffPatterns.length; pc++) {
+            if (trailingPromoCutoffPatterns[pc].test(trimmed)) {
+              hitTrailingCutoff = true;
+              break;
+            }
+          }
+        }
+        if (!hitTrailingCutoff) {
+          for (var fc = 0; fc < footerBlockCutoffPatterns.length; fc++) {
+            if (footerBlockCutoffPatterns[fc].test(trimmed)) {
+              hitTrailingCutoff = true;
+              break;
+            }
+          }
+        }
+        if (hitTrailingCutoff) {
+          // Safety check: if remaining lines still hold a genuine payment due/deadline notice, preserve only those critical lines
+          var remainingLines = lines.slice(i + 1);
+          for (var r = 0; r < remainingLines.length; r++) {
+            var rt = remainingLines[r].trim();
+            if (rt && rt.length <= 200 && criticalActionRe.test(rt)) {
+              out.push(remainingLines[r]);
+            }
+          }
+          break;
+        }
+      }
+
       var hasImportantInfo = /(\$|¥|€|£|USD|CNY|RMB|元|截止|deadline|due\s+date|invoice|账单|付款|退款|订单|order\s*#?)/i.test(trimmed);
       if (!hasImportantInfo) {
         var isFooter = false;
@@ -234,6 +289,7 @@ var MailPreprocessor = (function () {
       }
 
       out.push(lines[i]);
+      if (trimmed) collectedChars += trimmed.length;
     }
 
     return out.join('\n');
@@ -269,9 +325,25 @@ var MailPreprocessor = (function () {
     var originalLength = s.length;
     var wasTruncated = false;
     if (s.length > limit) {
-      var headLen = Math.floor(limit * 0.75);
-      var tailLen = Math.max(0, limit - headLen - 24);
-      s = s.slice(0, headLen).trim() + '\n[...内容已精简...]\n' + s.slice(s.length - tailLen).trim();
+      // Head-biased truncation: main email intent is almost always at the top, while the very end is often promo/footer fluff.
+      // Extract any critical deadline/payment lines from the dropped tail before discarding promotional noise.
+      var headLen = Math.floor(limit * 0.9);
+      var head = s.slice(0, headLen).trim();
+      var droppedTail = s.slice(headLen);
+      var criticalTailLines = [];
+      var tailLines = droppedTail.split('\n');
+      var criticalRe = /(截止日期|截止时间|待支付|请支付|应付金额|账单到期|逾期|deadline|due\s+date|payment\s+due|amount\s+due|past\s+due)/i;
+      for (var t = 0; t < tailLines.length && criticalTailLines.length < 2; t++) {
+        var tl = tailLines[t].trim();
+        if (tl && tl.length <= 160 && criticalRe.test(tl)) {
+          criticalTailLines.push(tl);
+        }
+      }
+      if (criticalTailLines.length > 0) {
+        s = head + '\n[...尾部冗余已精简...]\n' + criticalTailLines.join('\n');
+      } else {
+        s = head + '\n[...尾部冗余已精简...]';
+      }
       wasTruncated = true;
     }
 

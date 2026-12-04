@@ -79,7 +79,12 @@ function createCardServiceMock() {
       DESCRIPTION: 'DESCRIPTION',
       DOLLAR: 'DOLLAR',
       STAR: 'STAR',
-      MEMBERSHIP: 'MEMBERSHIP'
+      MEMBERSHIP: 'MEMBERSHIP',
+      STORE: 'STORE',
+      INVITE: 'INVITE',
+      TICKET: 'TICKET',
+      PERSON: 'PERSON',
+      OFFER: 'OFFER'
     },
     newCardBuilder: () => makeBuilder('Card'),
     newCardHeader: () => makeBuilder('CardHeader'),
@@ -220,9 +225,18 @@ function createGasEnv(options = {}) {
         historyId: String(state.profileHistoryId)
       }),
       Labels: {
-        list: () => ({ labels: state.labels.map((l) => Object.assign({}, l)) }),
+        // Faithful to real Gmail API v1: users.labels.list omits the `color` object!
+        list: () => ({
+          labels: state.labels.map((l) => ({ id: l.id, name: l.name, type: l.type }))
+        }),
+        get: (_userId, id) => {
+          const found = state.labels.find((l) => l.id === id);
+          if (!found) throw new Error('Label not found: ' + id);
+          return JSON.parse(JSON.stringify(found));
+        },
         create: (body) => {
           const lbl = { id: 'Label_' + (labelCounter++), name: body.name, type: 'user' };
+          if (body.color) lbl.color = Object.assign({}, body.color);
           state.labelCreateCalls.push(body.name);
           state.labels.push(lbl);
           return Object.assign({}, lbl);
@@ -230,7 +244,11 @@ function createGasEnv(options = {}) {
         patch: (body, _userId, id) => {
           const found = state.labels.find((l) => l.id === id);
           if (!found) throw new Error('Label not found: ' + id);
-          found.name = body.name;
+          if (body.name) found.name = body.name;
+          if ('color' in body) {
+            if (body.color === null) delete found.color;
+            else found.color = Object.assign({}, body.color);
+          }
           return Object.assign({}, found);
         }
       },

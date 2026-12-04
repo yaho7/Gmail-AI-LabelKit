@@ -23,104 +23,367 @@ var LabelManager = (function () {
     CATEGORY_FORUMS: true
   };
 
+  // Official Google Gmail API label color presets (strictly from Gmail's allowed hex palette)
+  var GMAIL_COLOR_PRESETS = [
+    { id: 'none', nameZh: '默认（无颜色）', nameEn: 'Default (No Color)', backgroundColor: '', textColor: '' },
+    { id: 'green', nameZh: '祖母绿（财务）', nameEn: 'Green', backgroundColor: '#16a766', textColor: '#ffffff' },
+    { id: 'blue', nameZh: '亮蓝（订单）', nameEn: 'Blue', backgroundColor: '#4a86e8', textColor: '#ffffff' },
+    { id: 'red', nameZh: '警示红（安全）', nameEn: 'Red', backgroundColor: '#fb4c2f', textColor: '#ffffff' },
+    { id: 'purple', nameZh: '优雅紫（日程）', nameEn: 'Purple', backgroundColor: '#a479e2', textColor: '#ffffff' },
+    { id: 'orange', nameZh: '暖橙（支持）', nameEn: 'Orange', backgroundColor: '#ffad47', textColor: '#000000' },
+    { id: 'teal', nameZh: '青蓝（协作）', nameEn: 'Teal', backgroundColor: '#2da2bb', textColor: '#ffffff' },
+    { id: 'pink', nameZh: '柔粉（个人）', nameEn: 'Pink', backgroundColor: '#f691b3', textColor: '#000000' },
+    { id: 'soft_blue', nameZh: '浅灰蓝（通知）', nameEn: 'Soft Blue', backgroundColor: '#c9daf8', textColor: '#0d3472' },
+    { id: 'yellow', nameZh: '明黄（资讯）', nameEn: 'Yellow', backgroundColor: '#fad165', textColor: '#000000' },
+    { id: 'gray', nameZh: '浅灰（推广）', nameEn: 'Light Gray', backgroundColor: '#e7e7e7', textColor: '#464646' }
+  ];
+
+  function getColorPresetById(id) {
+    for (var i = 0; i < GMAIL_COLOR_PRESETS.length; i++) {
+      if (GMAIL_COLOR_PRESETS[i].id === id) return GMAIL_COLOR_PRESETS[i];
+    }
+    return null;
+  }
+
+  function findColorPresetIdByHex(bgHex) {
+    if (!bgHex) return 'none';
+    var lower = String(bgHex).toLowerCase();
+    for (var i = 0; i < GMAIL_COLOR_PRESETS.length; i++) {
+      if (GMAIL_COLOR_PRESETS[i].backgroundColor === lower) {
+        return GMAIL_COLOR_PRESETS[i].id;
+      }
+    }
+    return 'keep';
+  }
+
+  function getAssignableColorPresets() {
+    var out = [];
+    for (var i = 0; i < GMAIL_COLOR_PRESETS.length; i++) {
+      if (GMAIL_COLOR_PRESETS[i].backgroundColor && GMAIL_COLOR_PRESETS[i].textColor) {
+        out.push(GMAIL_COLOR_PRESETS[i]);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Resolves a default official Gmail color preset for any label:
+   * - Built-in semantic categories always get their curated semantic color.
+   * - Custom labels automatically receive a balanced, least-used official Gmail color.
+   */
+  function pickDefaultColorPreset(labelObj, existingLabels) {
+    var def = (labelObj && labelObj.key ? getTaxonomyByKey(labelObj.key) : null) ||
+      (labelObj && labelObj.name ? matchDefaultTaxonomyByName(labelObj.name) : null);
+    if (def && def.defaultColorId) {
+      var curated = getColorPresetById(def.defaultColorId);
+      if (curated && curated.backgroundColor) return curated;
+    }
+
+    var palette = getAssignableColorPresets();
+    if (palette.length === 0) return null;
+
+    var usage = {};
+    var list = Array.isArray(existingLabels) ? existingLabels : [];
+    for (var i = 0; i < list.length; i++) {
+      var bg = list[i] && list[i].colorBg ? String(list[i].colorBg).toLowerCase() : '';
+      if (bg) usage[bg] = (usage[bg] || 0) + 1;
+    }
+
+    var minCount = Infinity;
+    for (var j = 0; j < palette.length; j++) {
+      var cnt = usage[palette[j].backgroundColor.toLowerCase()] || 0;
+      if (cnt < minCount) minCount = cnt;
+    }
+
+    var candidates = [];
+    for (var k = 0; k < palette.length; k++) {
+      if ((usage[palette[k].backgroundColor.toLowerCase()] || 0) === minCount) {
+        candidates.push(palette[k]);
+      }
+    }
+
+    var nameStr = String((labelObj && labelObj.name) || '');
+    var hash = 0;
+    for (var h = 0; h < nameStr.length; h++) {
+      hash = ((hash << 5) - hash) + nameStr.charCodeAt(h);
+      hash |= 0;
+    }
+    var idx = Math.abs(hash) % candidates.length;
+    return candidates[idx] || palette[0];
+  }
+
+  /**
+   * Ensures a Gmail label has a color assigned:
+   * - If Gmail already has a color on this label, preserves it untouched.
+   * - If Gmail has NO color yet, applies fallbackPreset so every active label has a color by default.
+   */
+  function ensureLabelHasColor(gmailLabelId, fallbackPreset) {
+    if (!gmailLabelId) return { colorBg: '', colorText: '', applied: false };
+    try {
+      var full = GmailService.getLabel(gmailLabelId);
+      if (full && full.color && full.color.backgroundColor) {
+        return {
+          colorBg: String(full.color.backgroundColor),
+          colorText: full.color.textColor ? String(full.color.textColor) : '',
+          applied: false
+        };
+      }
+    } catch (e) {
+      // Fall through to attempt default color assignment
+    }
+
+    if (fallbackPreset && fallbackPreset.backgroundColor && fallbackPreset.textColor) {
+      try {
+        GmailService.updateLabelColor(gmailLabelId, {
+          backgroundColor: fallbackPreset.backgroundColor,
+          textColor: fallbackPreset.textColor
+        });
+        return {
+          colorBg: fallbackPreset.backgroundColor,
+          colorText: fallbackPreset.textColor,
+          applied: true
+        };
+      } catch (patchErr) {
+        // Non-fatal
+      }
+    }
+    return { colorBg: '', colorText: '', applied: false };
+  }
+
+  // Curated icon presets for both custom and default labels in Gmail (works natively in Gmail sidebar & chips)
+  var LABEL_ICON_PRESETS = [
+    { id: 'none', icon: '', nameZh: '无图标（纯文字）', nameEn: 'No Icon (Plain Text)' },
+    { id: 'bookmark', icon: '🔖', nameZh: '🔖 默认标签', nameEn: '🔖 Bookmark' },
+    { id: 'work', icon: '💼', nameZh: '💼 工作事务', nameEn: '💼 Work' },
+    { id: 'project', icon: '🚀', nameZh: '🚀 项目推进', nameEn: '🚀 Project' },
+    { id: 'star', icon: '⭐', nameZh: '⭐ 重要关注', nameEn: '⭐ Important' },
+    { id: 'study', icon: '📚', nameZh: '📚 学习资料', nameEn: '📚 Study' },
+    { id: 'home', icon: '🏠', nameZh: '🏠 居家生活', nameEn: '🏠 Home' },
+    { id: 'travel', icon: '✈️', nameZh: '✈️ 差旅出行', nameEn: '✈️ Travel' },
+    { id: 'idea', icon: '💡', nameZh: '💡 灵感收藏', nameEn: '💡 Ideas' },
+    { id: 'misc', icon: '🧩', nameZh: '🧩 其他分类', nameEn: '🧩 Other' },
+    { id: 'finance', icon: '💳', nameZh: '💳 财务账单', nameEn: '💳 Finance' },
+    { id: 'orders', icon: '📦', nameZh: '📦 订单物流', nameEn: '📦 Orders' },
+    { id: 'security', icon: '🛡️', nameZh: '🛡️ 账号安全', nameEn: '🛡️ Security' },
+    { id: 'schedule', icon: '📅', nameZh: '📅 日程预约', nameEn: '📅 Schedule' },
+    { id: 'support', icon: '🎧', nameZh: '🎧 服务支持', nameEn: '🎧 Support' },
+    { id: 'documents', icon: '📄', nameZh: '📄 文件协作', nameEn: '📄 Documents' },
+    { id: 'personal', icon: '💬', nameZh: '💬 个人通信', nameEn: '💬 Personal' },
+    { id: 'notifications', icon: '🔔', nameZh: '🔔 系统通知', nameEn: '🔔 Notifications' },
+    { id: 'newsletters', icon: '📰', nameZh: '📰 订阅资讯', nameEn: '📰 Newsletters' },
+    { id: 'promotions', icon: '🏷️', nameZh: '🏷️ 营销推广', nameEn: '🏷️ Promotions' }
+  ];
+
+  function getIconPresetById(id) {
+    for (var i = 0; i < LABEL_ICON_PRESETS.length; i++) {
+      if (LABEL_ICON_PRESETS[i].id === id) return LABEL_ICON_PRESETS[i];
+    }
+    return null;
+  }
+
+  function findIconPresetIdByChar(iconChar) {
+    if (!iconChar) return 'none';
+    var trimmed = String(iconChar).trim();
+    for (var i = 0; i < LABEL_ICON_PRESETS.length; i++) {
+      if (LABEL_ICON_PRESETS[i].icon && LABEL_ICON_PRESETS[i].icon === trimmed) {
+        return LABEL_ICON_PRESETS[i].id;
+      }
+    }
+    return 'keep';
+  }
+
+  /**
+   * Splits a Gmail label name (including nested labels like "客户/💼 报价单") into
+   * its leaf icon prefix (if any) and clean base name without the leaf icon.
+   */
+  function extractLabelIconAndBaseName(rawName) {
+    var clean = String(rawName || '').trim();
+    if (!clean) return { icon: '', baseName: '' };
+    var parts = clean.split('/');
+    var leaf = parts[parts.length - 1].trim();
+    var m = leaf.match(/^([^\u4e00-\u9fa5a-z0-9\s]+)\s+(.+)$/i);
+    if (m && m[1] && m[2]) {
+      parts[parts.length - 1] = m[2].trim();
+      return {
+        icon: m[1].trim(),
+        baseName: parts.join('/')
+      };
+    }
+    return { icon: '', baseName: clean };
+  }
+
+  /**
+   * Prepends an icon to a label name (or the leaf segment of a nested label like "Work/Billing"),
+   * unless the leaf already starts with an emoji/symbol.
+   */
+  function applyIconToLabelName(rawName, iconChar) {
+    var clean = String(rawName || '').trim();
+    if (!clean || !iconChar) return clean;
+    var parts = clean.split('/');
+    var leaf = parts[parts.length - 1].trim();
+    if (!leaf) return clean;
+    // Skip if leaf already starts with a non-alphanumeric/non-CJK symbol or emoji
+    if (/^[^\u4e00-\u9fa5a-z0-9]/i.test(leaf)) {
+      return clean;
+    }
+    parts[parts.length - 1] = iconChar + ' ' + leaf;
+    return parts.join('/');
+  }
+
   var DEFAULT_SEMANTIC_TAXONOMY = [
     {
       key: 'finance',
+      icon: '💳',
       nameZh: '财务账单',
       nameEn: 'Finance',
       descriptionZh: '付款、账单、发票、退款、银行交易、订阅续费',
       descriptionEn: 'Payments, bills, invoices, refunds, bank transactions, subscription renewals',
       aliases: ['账单', '财务', '发票', '报销', '银行', '付款', '订阅', 'finance', 'billing', 'invoice', 'invoices', 'receipts', 'payment', 'payments', 'bank'],
+      defaultColorId: 'green',
       protectedCategory: false
     },
     {
       key: 'orders',
+      icon: '📦',
       nameZh: '订单物流',
       nameEn: 'Orders',
       descriptionZh: '商品购买、订单确认、物流、配送、退换货',
       descriptionEn: 'Purchases, order confirmations, shipping, delivery tracking, returns & exchanges',
       aliases: ['订单', '物流', '快递', '购物', '配送', '退换货', 'orders', 'order', 'shipping', 'delivery', 'shopping', 'packages'],
+      defaultColorId: 'blue',
       protectedCategory: false
     },
     {
       key: 'security',
+      icon: '🛡️',
       nameZh: '账号安全',
       nameEn: 'Security',
       descriptionZh: '身份验证、异常登录、密码重置、安全告警',
       descriptionEn: 'Identity verification, unusual logins, password resets, security alerts',
       aliases: ['安全', '账号安全', '验证码', '登录', 'security', 'auth', 'alerts', 'account'],
+      defaultColorId: 'red',
       protectedCategory: true
     },
     {
       key: 'schedule',
+      icon: '📅',
       nameZh: '日程预约',
       nameEn: 'Schedule',
       descriptionZh: '会议、预约、活动、旅行及行程安排',
       descriptionEn: 'Meetings, appointments, events, travel bookings, and itineraries',
       aliases: ['日程', '会议', '预约', '行程', '旅行', '机票', '酒店', 'schedule', 'calendar', 'meetings', 'travel', 'trips', 'events'],
+      defaultColorId: 'purple',
       protectedCategory: false
     },
     {
       key: 'support',
+      icon: '🎧',
       nameZh: '服务支持',
       nameEn: 'Support',
       descriptionZh: '客服、工单、售后、问题反馈及服务故障',
       descriptionEn: 'Customer service, support tickets, after-sales, feedback, and service incidents',
       aliases: ['客服', '工单', '售后', '支持', '服务支持', '故障', 'support', 'tickets', 'helpdesk', 'service'],
+      defaultColorId: 'orange',
       protectedCategory: false
     },
     {
       key: 'documents',
+      icon: '📄',
       nameZh: '文件协作',
       nameEn: 'Documents',
       descriptionZh: '文件共享、资料、审批及协作邀请',
       descriptionEn: 'Shared files, documents, approvals, and collaboration invitations',
       aliases: ['文件', '文档', '协作', '资料', '审批', '合同', 'documents', 'docs', 'files', 'collaboration', 'drive'],
+      defaultColorId: 'teal',
       protectedCategory: false
     },
     {
       key: 'personal',
+      icon: '💬',
       nameZh: '个人通信',
       nameEn: 'Personal',
       descriptionZh: '具有实际交流性质的人际往来邮件',
       descriptionEn: 'Genuine person-to-person human correspondence and conversations',
       aliases: ['个人', '私信', '朋友', '家人', '个人通信', 'personal', 'people', 'family', 'friends'],
+      defaultColorId: 'pink',
       protectedCategory: false
     },
     {
       key: 'notifications',
+      icon: '🔔',
       nameZh: '系统通知',
       nameEn: 'Notifications',
       descriptionZh: '常规状态更新及不属于其他专属分类的系统通知',
       descriptionEn: 'Routine status updates and automated notifications not covered by specific categories',
       aliases: ['通知', '系统通知', '提醒', '动态', 'notifications', 'notification', 'updates', 'system'],
+      defaultColorId: 'soft_blue',
+      defaultGmailCategory: 'CATEGORY_UPDATES',
       protectedCategory: false
     },
     {
       key: 'newsletters',
+      icon: '📰',
       nameZh: '订阅资讯',
       nameEn: 'Newsletters',
       descriptionZh: '新闻、文章、定期简报及内容订阅',
       descriptionEn: 'News, articles, periodic digests, and editorial subscriptions',
       aliases: ['订阅', '资讯', '周刊', '简报', '新闻', '文章', 'newsletters', 'newsletter', 'digest', 'reading', 'news'],
+      defaultColorId: 'yellow',
       protectedCategory: false
     },
     {
       key: 'promotions',
+      icon: '🏷️',
       nameZh: '营销推广',
       nameEn: 'Promotions',
       descriptionZh: '商业广告、优惠券、促销及营销邮件',
       descriptionEn: 'Commercial ads, coupons, discounts, sales, and marketing emails',
       aliases: ['营销', '促销', '广告', '优惠', '推广', 'promotions', 'promo', 'deals', 'marketing', 'offers'],
+      defaultColorId: 'gray',
+      defaultGmailCategory: 'CATEGORY_PROMOTIONS',
       protectedCategory: false
     }
   ];
 
-  function formatDefaultLabelName(def, namingStyle, language) {
+  function formatDefaultLabelName(def, namingStyle, language, includeIcon) {
     var style = namingStyle || (language === 'en' ? 'en' : 'zh');
-    if (style === 'en') return def.nameEn;
-    if (style === 'bilingual') return def.nameZh + ' / ' + def.nameEn;
-    return def.nameZh;
+    var base = def.nameZh;
+    if (style === 'en') base = def.nameEn;
+    else if (style === 'bilingual') base = def.nameZh + ' / ' + def.nameEn;
+    var withIcon = includeIcon !== false;
+    return (withIcon && def.icon) ? (def.icon + ' ' + base) : base;
+  }
+
+  function getPlainBuiltInNames(def) {
+    return [def.nameZh, def.nameEn, def.nameZh + ' / ' + def.nameEn];
+  }
+
+  function getAllBuiltInNames(def) {
+    var plain = getPlainBuiltInNames(def);
+    if (!def.icon) return plain;
+    return plain.concat([
+      def.icon + ' ' + def.nameZh,
+      def.icon + ' ' + def.nameEn,
+      def.icon + ' ' + def.nameZh + ' / ' + def.nameEn
+    ]);
+  }
+
+  /**
+   * If a default label still uses one of the plain built-in names without an icon
+   * (e.g. "财务账单" or "Finance"), upgrades it in Gmail to include its category icon.
+   * Never touches user-customized names or labels that already have an emoji/icon.
+   */
+  function maybeUpgradePlainDefaultLabelIcon(gmailLabelId, currentName, def) {
+    if (!gmailLabelId || !currentName || !def || !def.icon) return currentName;
+    var plain = getPlainBuiltInNames(def);
+    if (plain.indexOf(currentName) === -1) return currentName;
+    var target = def.icon + ' ' + currentName;
+    try {
+      var patched = GmailService.updateLabelName(gmailLabelId, target);
+      return (patched && patched.name) || target;
+    } catch (e) {
+      return currentName;
+    }
   }
 
   function getLocalizedDescription(def, language) {
@@ -209,7 +472,7 @@ var LabelManager = (function () {
     return out;
   }
 
-  function ensureInternalLabel(labelName) {
+  function ensureInternalLabel(labelName, colorObj) {
     var live = GmailService.listLabels();
     var targetLower = String(labelName || '').trim().toLowerCase();
     for (var i = 0; i < live.length; i++) {
@@ -217,7 +480,7 @@ var LabelManager = (function () {
         return live[i];
       }
     }
-    return GmailService.createLabel(labelName);
+    return GmailService.createLabel(labelName, colorObj);
   }
 
   /**
@@ -262,7 +525,7 @@ var LabelManager = (function () {
    * - default: all 10 universal default labels (reusing exact matches if already present)
    * - hybrid (default): maps similar existing labels to defaults + recommends missing defaults
    */
-  function buildInitializationPlan(mode, namingStyle, languageOverride) {
+  function buildInitializationPlan(mode, namingStyle, languageOverride, includeIconsOverride) {
     var cfg = ConfigManager.getConfig();
     var lang = languageOverride || cfg.language || 'zh-CN';
     var targetMode = ConfigManager.ALLOWED_MODES.indexOf(mode) !== -1 ? mode : cfg.labelMode;
@@ -270,6 +533,7 @@ var LabelManager = (function () {
     var style = ConfigManager.ALLOWED_NAMING_STYLES.indexOf(namingStyle) !== -1
       ? namingStyle
       : (cfg.labelNamingStyle || defaultStyleForLang);
+    var includeIcons = includeIconsOverride !== undefined ? Boolean(includeIconsOverride) : (cfg.labelIconsEnabled !== false);
     var ctx = buildLabelContext(cfg);
     var userLabels = ctx.userContentLabels;
 
@@ -294,6 +558,7 @@ var LabelManager = (function () {
         mode: targetMode,
         namingStyle: style,
         language: lang,
+        includeIcons: includeIcons,
         mappedExisting: mappedExisting,
         suggestedCreate: suggestedCreate,
         extraExisting: extraExisting
@@ -302,7 +567,7 @@ var LabelManager = (function () {
 
     for (var d = 0; d < DEFAULT_SEMANTIC_TAXONOMY.length; d++) {
       var def = DEFAULT_SEMANTIC_TAXONOMY[d];
-      var desiredName = formatDefaultLabelName(def, style, lang);
+      var desiredName = formatDefaultLabelName(def, style, lang, includeIcons);
       var localizedDesc = getLocalizedDescription(def, lang);
 
       var matched = null;
@@ -310,6 +575,8 @@ var LabelManager = (function () {
         matched = findBestMatchingExistingLabel(def, userLabels, usedIds);
       } else {
         var exact = ctx.byNameLower[desiredName.toLowerCase()] ||
+          ctx.byNameLower[(def.icon ? (def.icon + ' ' + def.nameZh) : def.nameZh).toLowerCase()] ||
+          ctx.byNameLower[(def.icon ? (def.icon + ' ' + def.nameEn) : def.nameEn).toLowerCase()] ||
           ctx.byNameLower[def.nameZh.toLowerCase()] ||
           ctx.byNameLower[def.nameEn.toLowerCase()];
         if (exact && !usedIds[exact.id]) {
@@ -329,6 +596,7 @@ var LabelManager = (function () {
           description: localizedDesc,
           enabled: true,
           automationLevel: 'label_only',
+          gmailCategory: def.defaultGmailCategory || '',
           isDefault: true,
           protectedCategory: def.protectedCategory,
           action: 'map_existing'
@@ -343,6 +611,7 @@ var LabelManager = (function () {
           description: localizedDesc,
           enabled: true,
           automationLevel: 'label_only',
+          gmailCategory: def.defaultGmailCategory || '',
           isDefault: true,
           protectedCategory: def.protectedCategory,
           action: 'create_default'
@@ -372,6 +641,7 @@ var LabelManager = (function () {
       mode: targetMode,
       namingStyle: style,
       language: lang,
+      includeIcons: includeIcons,
       mappedExisting: mappedExisting,
       suggestedCreate: suggestedCreate,
       extraExisting: extraExisting
@@ -407,17 +677,40 @@ var LabelManager = (function () {
     var finalLabels = [];
     var createdCount = 0;
 
-    // 1. Existing mapped defaults
+    var includeIcons = plan.includeIcons !== undefined ? Boolean(plan.includeIcons) : (cfg.labelIconsEnabled !== false);
+
+    // 1. Existing mapped defaults (preserve custom names, add icon to plain built-in names when enabled, and ensure color)
     for (var m = 0; m < plan.mappedExisting.length; m++) {
-      finalLabels.push(plan.mappedExisting[m]);
+      var mp = plan.mappedExisting[m];
+      var mpDef = getTaxonomyByKey(mp.key);
+      var upgradedName = (includeIcons && mpDef)
+        ? maybeUpgradePlainDefaultLabelIcon(mp.gmailLabelId, mp.name, mpDef)
+        : mp.name;
+      var mpPreset = pickDefaultColorPreset(mp, finalLabels);
+      var mpColor = ensureLabelHasColor(mp.gmailLabelId, mpPreset);
+      finalLabels.push(Object.assign({}, mp, {
+        name: upgradedName,
+        colorBg: mpColor.colorBg,
+        colorText: mpColor.colorText,
+        colorExplicitNone: false
+      }));
     }
 
-    // 2. Confirmed new default labels
+    // 2. Confirmed new default labels (created with curated Gmail official label colors!)
     for (var c = 0; c < plan.suggestedCreate.length; c++) {
       var item = plan.suggestedCreate[c];
       if (!createSet[item.key]) continue;
-      var created = ensureInternalLabel(item.name);
+      var defItem = getTaxonomyByKey(item.key);
+      var colorPreset = defItem ? getColorPresetById(defItem.defaultColorId) : pickDefaultColorPreset(item, finalLabels);
+      var created = ensureInternalLabel(item.name, colorPreset);
       createdCount++;
+      var finalBg = (created.color && created.color.backgroundColor) ? String(created.color.backgroundColor) : '';
+      var finalText = (created.color && created.color.textColor) ? String(created.color.textColor) : '';
+      if (!finalBg) {
+        var ensuredColor = ensureLabelHasColor(created.id, colorPreset);
+        finalBg = ensuredColor.colorBg || (colorPreset ? colorPreset.backgroundColor : '');
+        finalText = ensuredColor.colorText || (colorPreset ? colorPreset.textColor : '');
+      }
       finalLabels.push({
         key: item.key,
         gmailLabelId: created.id,
@@ -427,24 +720,37 @@ var LabelManager = (function () {
         description: item.description,
         enabled: true,
         automationLevel: 'label_only',
+        gmailCategory: item.gmailCategory || (defItem && defItem.defaultGmailCategory) || '',
         isDefault: true,
-        protectedCategory: item.protectedCategory
+        protectedCategory: item.protectedCategory,
+        colorBg: finalBg,
+        colorText: finalText,
+        colorExplicitNone: false
       });
     }
 
-    // 3. Remaining existing user labels
+    // 3. Remaining existing user labels (assign balanced default colors to enabled uncolored labels)
     for (var x = 0; x < plan.extraExisting.length; x++) {
       var ex = plan.extraExisting[x];
       var shouldEnable = plan.mode === 'existing' ? true : Boolean(extraEnableSet[ex.gmailLabelId]);
-      finalLabels.push(Object.assign({}, ex, { enabled: shouldEnable }));
+      var exColor = shouldEnable
+        ? ensureLabelHasColor(ex.gmailLabelId, pickDefaultColorPreset(ex, finalLabels))
+        : ensureLabelHasColor(ex.gmailLabelId, null);
+      finalLabels.push(Object.assign({}, ex, {
+        enabled: shouldEnable,
+        colorBg: exColor.colorBg,
+        colorText: exColor.colorText,
+        colorExplicitNone: false
+      }));
     }
 
-    // Ensure AI/Skip exclusion label exists
-    ensureInternalLabel(cfg.skipLabelName || 'AI/Skip');
+    // Ensure AI/Skip exclusion label exists (with subtle official gray color by default)
+    ensureInternalLabel(cfg.skipLabelName || 'AI/Skip', getColorPresetById('gray'));
 
     var savedCfg = ConfigManager.saveConfig({
       labelMode: plan.mode,
       labelNamingStyle: plan.namingStyle,
+      labelIconsEnabled: includeIcons,
       labels: finalLabels
     });
 
@@ -457,18 +763,45 @@ var LabelManager = (function () {
   }
 
   /**
+   * Matches a label name (including optional emoji prefix or nested leaf) back to a built-in default taxonomy item.
+   */
+  function matchDefaultTaxonomyByName(labelName) {
+    var raw = String(labelName || '').trim().toLowerCase();
+    if (!raw) return null;
+    var leaf = raw.split('/').pop().trim();
+    // Strip leading symbols/emoji/spaces (e.g. "💰 财务账单" -> "财务账单")
+    var cleanedLeaf = leaf.replace(/^[^\u4e00-\u9fa5a-z0-9]+/i, '').trim();
+    for (var i = 0; i < DEFAULT_SEMANTIC_TAXONOMY.length; i++) {
+      var def = DEFAULT_SEMANTIC_TAXONOMY[i];
+      var candidates = [
+        def.nameZh.toLowerCase(),
+        def.nameEn.toLowerCase(),
+        (def.nameZh + ' / ' + def.nameEn).toLowerCase()
+      ];
+      if (candidates.indexOf(leaf) !== -1 || candidates.indexOf(cleanedLeaf) !== -1) {
+        return def;
+      }
+    }
+    return null;
+  }
+
+  /**
    * Synchronizes configured labels against live Gmail labels strictly by gmailLabelId.
-   * - Renaming a label in Gmail automatically updates its display name while preserving its ID & rules!
+   * - Calls GmailService.getLabel(id) to fetch real Gmail label colors (since users.labels.list omits color!).
+   * - Renaming a label in Gmail automatically updates its display name while preserving its ID & rules.
+   * - Recognizes built-in default category keys for previously added labels so icons & default color presets work.
    * - Discovers newly created user labels in Gmail (added as disabled until user enables).
    * - Safely disables labels that were deleted from Gmail.
    */
   function syncLabelsWithGmail() {
+    var started = Date.now();
     var cfg = ConfigManager.getConfig();
     var ctx = buildLabelContext(cfg);
     var configured = cfg.labels || [];
     var configuredById = {};
     var updated = [];
     var renamedCount = 0;
+    var colorSyncedCount = 0;
     var missingCount = 0;
     var addedCount = 0;
 
@@ -481,13 +814,58 @@ var LabelManager = (function () {
           entry.name = live.name;
           renamedCount++;
         }
-        if (live.color && live.color.backgroundColor) {
-          entry.colorBg = String(live.color.backgroundColor);
-          entry.colorText = live.color.textColor ? String(live.color.textColor) : '';
+
+        // Backfill default taxonomy key for labels created before v0.2.0 or via manual mode
+        if (!entry.isDefault || !getTaxonomyByKey(entry.key)) {
+          var matchedDef = matchDefaultTaxonomyByName(live.name);
+          if (matchedDef) {
+            entry.key = matchedDef.key;
+            entry.isDefault = true;
+            entry.nameZh = matchedDef.nameZh;
+            entry.nameEn = matchedDef.nameEn;
+            entry.protectedCategory = matchedDef.protectedCategory;
+          }
+        }
+
+        // Upgrade plain-text built-in default label names when labelIconsEnabled is ON
+        var syncDef = entry.isDefault ? getTaxonomyByKey(entry.key) : null;
+        if (syncDef && cfg.labelIconsEnabled !== false) {
+          var withIconName = maybeUpgradePlainDefaultLabelIcon(entry.gmailLabelId, entry.name, syncDef);
+          if (withIconName !== entry.name) {
+            entry.name = withIconName;
+            renamedCount++;
+          }
+        }
+
+        // users.labels.list does NOT include color; fetch via labels.get within safe interactive time budget (12s)
+        if ((Date.now() - started) < 12000) {
+          try {
+            var fullLbl = GmailService.getLabel(entry.gmailLabelId);
+            var nextBg = (fullLbl && fullLbl.color && fullLbl.color.backgroundColor) ? String(fullLbl.color.backgroundColor) : '';
+            var nextText = (fullLbl && fullLbl.color && fullLbl.color.textColor) ? String(fullLbl.color.textColor) : '';
+            // Auto-assign a default Gmail color to uncolored active/default labels (unless user explicitly chose none)
+            if (!nextBg && !entry.colorExplicitNone && (entry.enabled || entry.isDefault)) {
+              var autoPreset = pickDefaultColorPreset(entry, updated);
+              if (autoPreset && autoPreset.backgroundColor && autoPreset.textColor) {
+                GmailService.updateLabelColor(entry.gmailLabelId, {
+                  backgroundColor: autoPreset.backgroundColor,
+                  textColor: autoPreset.textColor
+                });
+                nextBg = autoPreset.backgroundColor;
+                nextText = autoPreset.textColor;
+              }
+            }
+            if (entry.colorBg !== nextBg || entry.colorText !== nextText) {
+              entry.colorBg = nextBg;
+              entry.colorText = nextText;
+              colorSyncedCount++;
+            }
+          } catch (getErr) {
+            // Keep existing cached color if transient fetch error occurs
+          }
         }
         updated.push(entry);
       } else {
-        // Label was deleted in Gmail -> disable safely so AI never receives a dead ID
         entry.enabled = false;
         missingCount++;
         updated.push(entry);
@@ -498,19 +876,33 @@ var LabelManager = (function () {
     for (var j = 0; j < ctx.userContentLabels.length; j++) {
       var u = ctx.userContentLabels[j];
       if (!configuredById[u.id]) {
+        var newBg = '';
+        var newText = '';
+        if ((Date.now() - started) < 12000) {
+          try {
+            var fullNew = GmailService.getLabel(u.id);
+            if (fullNew && fullNew.color && fullNew.color.backgroundColor) {
+              newBg = String(fullNew.color.backgroundColor);
+              newText = fullNew.color.textColor ? String(fullNew.color.textColor) : '';
+            }
+          } catch (e2) {
+            // Ignore
+          }
+        }
+        var defMatch = matchDefaultTaxonomyByName(u.name);
         updated.push({
-          key: 'user_' + u.id,
+          key: defMatch ? defMatch.key : ('user_' + u.id),
           gmailLabelId: u.id,
           name: u.name,
-          nameZh: u.name,
-          nameEn: u.name,
-          description: u.name,
+          nameZh: defMatch ? defMatch.nameZh : u.name,
+          nameEn: defMatch ? defMatch.nameEn : u.name,
+          description: defMatch ? getLocalizedDescription(defMatch, cfg.language) : u.name,
           enabled: false,
           automationLevel: 'label_only',
-          isDefault: false,
-          protectedCategory: false,
-          colorBg: (u.color && u.color.backgroundColor) ? String(u.color.backgroundColor) : '',
-          colorText: (u.color && u.color.textColor) ? String(u.color.textColor) : ''
+          isDefault: Boolean(defMatch),
+          protectedCategory: defMatch ? defMatch.protectedCategory : false,
+          colorBg: newBg,
+          colorText: newText
         });
         addedCount++;
       }
@@ -520,6 +912,7 @@ var LabelManager = (function () {
     return {
       labels: saved.labels,
       renamedCount: renamedCount,
+      colorSyncedCount: colorSyncedCount,
       missingCount: missingCount,
       addedCount: addedCount
     };
@@ -542,20 +935,52 @@ var LabelManager = (function () {
     return ConfigManager.saveConfig({ labels: labels });
   }
 
-  function addCustomLabel(name, description, automationLevel) {
+  function addCustomLabel(name, description, automationLevel, colorPresetId, gmailCategory) {
     var cleanName = String(name || '').trim();
     if (!cleanName) {
       throw new Error('标签名称不能为空 / Label name is required.');
     }
-    var created = ensureInternalLabel(cleanName);
     var cfg = ConfigManager.getConfig();
     var labels = (cfg.labels || []).slice();
+    var normalizedCat = (gmailCategory && ConfigManager.ALLOWED_GMAIL_CATEGORIES.indexOf(String(gmailCategory)) !== -1)
+      ? String(gmailCategory)
+      : '';
+    var explicitNone = colorPresetId === 'none';
+    var preset = explicitNone
+      ? null
+      : ((colorPresetId && getColorPresetById(colorPresetId)) || pickDefaultColorPreset({ name: cleanName }, labels));
+    var created = ensureInternalLabel(cleanName, preset);
+    var resolvedBg = (created.color && created.color.backgroundColor) ? String(created.color.backgroundColor) : '';
+    var resolvedText = (created.color && created.color.textColor) ? String(created.color.textColor) : '';
+    if (!explicitNone && preset && preset.backgroundColor) {
+      if (colorPresetId && colorPresetId !== 'keep') {
+        try {
+          GmailService.updateLabelColor(created.id, {
+            backgroundColor: preset.backgroundColor,
+            textColor: preset.textColor
+          });
+          resolvedBg = preset.backgroundColor;
+          resolvedText = preset.textColor;
+        } catch (eColor) {
+          // Keep existing color
+        }
+      } else if (!resolvedBg) {
+        var ensured = ensureLabelHasColor(created.id, preset);
+        resolvedBg = ensured.colorBg || preset.backgroundColor;
+        resolvedText = ensured.colorText || preset.textColor;
+      }
+    }
+
     var exists = false;
     for (var i = 0; i < labels.length; i++) {
       if (labels[i].gmailLabelId === created.id) {
         labels[i].description = String(description || cleanName).trim();
         labels[i].enabled = true;
         labels[i].automationLevel = automationLevel || 'label_only';
+        labels[i].gmailCategory = normalizedCat;
+        labels[i].colorBg = explicitNone ? '' : (resolvedBg || labels[i].colorBg || '');
+        labels[i].colorText = explicitNone ? '' : (resolvedText || labels[i].colorText || '');
+        labels[i].colorExplicitNone = explicitNone;
         exists = true;
         break;
       }
@@ -570,11 +995,131 @@ var LabelManager = (function () {
         description: String(description || cleanName).trim(),
         enabled: true,
         automationLevel: automationLevel || 'label_only',
+        gmailCategory: normalizedCat,
         isDefault: false,
-        protectedCategory: false
+        protectedCategory: false,
+        colorBg: explicitNone ? '' : resolvedBg,
+        colorText: explicitNone ? '' : resolvedText,
+        colorExplicitNone: explicitNone
       });
     }
     return ConfigManager.saveConfig({ labels: labels });
+  }
+
+  /**
+   * Updates an existing Gmail label's name and/or icon prefix (works for both custom & default labels).
+   * Respects nested labels (e.g. "客户/报价单" + "💼" -> "客户/💼 报价单").
+   */
+  function renameLabelWithIcon(gmailLabelId, newBaseName, iconPresetId) {
+    if (!gmailLabelId) return { renamed: false, name: '' };
+    var cfg = ConfigManager.getConfig();
+    var target = null;
+    for (var i = 0; i < (cfg.labels || []).length; i++) {
+      if (cfg.labels[i].gmailLabelId === gmailLabelId) {
+        target = cfg.labels[i];
+        break;
+      }
+    }
+    if (!target) {
+      throw new Error('Label ID not found: ' + gmailLabelId);
+    }
+
+    var currentParts = extractLabelIconAndBaseName(target.name);
+    var typedRaw = (newBaseName !== undefined && newBaseName !== null) ? String(newBaseName).trim() : '';
+    var inputParts = typedRaw ? extractLabelIconAndBaseName(typedRaw) : currentParts;
+    var cleanBase = inputParts.baseName || currentParts.baseName;
+    if (!cleanBase) {
+      throw new Error('标签名称不能为空 / Label name is required.');
+    }
+
+    var finalName = cleanBase;
+    if (iconPresetId === 'none') {
+      finalName = cleanBase;
+    } else if (!iconPresetId || iconPresetId === 'keep') {
+      var keptIcon = inputParts.icon || currentParts.icon;
+      finalName = keptIcon ? applyIconToLabelName(cleanBase, keptIcon) : cleanBase;
+    } else {
+      var preset = getIconPresetById(iconPresetId);
+      if (preset && preset.icon) {
+        finalName = applyIconToLabelName(cleanBase, preset.icon);
+      } else {
+        finalName = cleanBase;
+      }
+    }
+
+    if (finalName === target.name) {
+      return { renamed: false, name: target.name };
+    }
+
+    var patched = GmailService.updateLabelName(gmailLabelId, finalName);
+    var confirmedName = (patched && patched.name) ? String(patched.name) : finalName;
+    updateLabelSetting(gmailLabelId, { name: confirmedName });
+    return { renamed: true, name: confirmedName };
+  }
+
+  function applyColorPresetToLabel(gmailLabelId, colorPresetId) {
+    if (!gmailLabelId || colorPresetId === 'keep') return null;
+    var preset = getColorPresetById(colorPresetId);
+    if (!preset) return null;
+    var colorObj = preset.backgroundColor ? { backgroundColor: preset.backgroundColor, textColor: preset.textColor } : null;
+    var patched = GmailService.updateLabelColor(gmailLabelId, colorObj);
+    updateLabelSetting(gmailLabelId, {
+      colorBg: colorObj ? colorObj.backgroundColor : '',
+      colorText: colorObj ? colorObj.textColor : '',
+      colorExplicitNone: colorPresetId === 'none'
+    });
+    return patched;
+  }
+
+  /**
+   * One-click helper to apply curated Gmail official colors to all built-in default labels
+   * AND assign balanced official colors to any enabled custom labels that currently have no color.
+   */
+  function applyRecommendedColorsToDefaults() {
+    var cfg = ConfigManager.getConfig();
+    var labels = (cfg.labels || []).slice();
+    var updatedCount = 0;
+    var failedCount = 0;
+    for (var i = 0; i < labels.length; i++) {
+      var lbl = labels[i];
+      if (!lbl.gmailLabelId) continue;
+      var def = getTaxonomyByKey(lbl.key) || matchDefaultTaxonomyByName(lbl.name);
+      var preset = null;
+      if (def && def.defaultColorId) {
+        preset = getColorPresetById(def.defaultColorId);
+      } else if (lbl.enabled && !lbl.colorBg) {
+        preset = pickDefaultColorPreset(lbl, labels);
+      }
+      if (!preset || !preset.backgroundColor) continue;
+      try {
+        GmailService.updateLabelColor(lbl.gmailLabelId, {
+          backgroundColor: preset.backgroundColor,
+          textColor: preset.textColor
+        });
+        if (def) {
+          lbl.key = def.key;
+          lbl.isDefault = true;
+          if (cfg.labelIconsEnabled !== false) {
+            var upgraded = maybeUpgradePlainDefaultLabelIcon(lbl.gmailLabelId, lbl.name, def);
+            if (upgraded !== lbl.name) {
+              lbl.name = upgraded;
+            }
+          }
+        }
+        lbl.colorBg = preset.backgroundColor;
+        lbl.colorText = preset.textColor;
+        lbl.colorExplicitNone = false;
+        updatedCount++;
+      } catch (e) {
+        failedCount++;
+        AppLogger.warn('apply_label_color_failed', {
+          outcome: 'color_update_error',
+          error: String(e && e.message ? e.message : e)
+        });
+      }
+    }
+    ConfigManager.saveConfig({ labels: labels });
+    return { updatedCount: updatedCount, failedCount: failedCount };
   }
 
   function getEnabledLabels(config, labelContext) {
@@ -629,10 +1174,11 @@ var LabelManager = (function () {
    * Renames built-in default Gmail labels (that still carry one of the built-in zh/en/bilingual names)
    * to match the user's selected language / namingStyle. Never renames user's custom labels.
    */
-  function localizeDefaultGmailLabelNames(language, namingStyle) {
+  function localizeDefaultGmailLabelNames(language, namingStyle, includeIconsOverride) {
     var cfg = ConfigManager.getConfig();
     var lang = language || cfg.language || 'zh-CN';
     var style = namingStyle || (lang === 'en' ? 'en' : 'zh');
+    var includeIcons = includeIconsOverride !== undefined ? Boolean(includeIconsOverride) : (cfg.labelIconsEnabled !== false);
     var labels = (cfg.labels || []).slice();
     var renamed = 0;
 
@@ -642,8 +1188,8 @@ var LabelManager = (function () {
       var def = getTaxonomyByKey(lbl.key);
       if (!def) continue;
 
-      var builtInNames = [def.nameZh, def.nameEn, def.nameZh + ' / ' + def.nameEn];
-      var targetName = formatDefaultLabelName(def, style, lang);
+      var builtInNames = getAllBuiltInNames(def);
+      var targetName = formatDefaultLabelName(def, style, lang, includeIcons);
       if (builtInNames.indexOf(lbl.name) !== -1 && lbl.name !== targetName) {
         try {
           var patched = GmailService.updateLabelName(lbl.gmailLabelId, targetName);
@@ -661,6 +1207,7 @@ var LabelManager = (function () {
     ConfigManager.saveConfig({
       language: lang,
       labelNamingStyle: style,
+      labelIconsEnabled: includeIcons,
       labels: labels
     });
     return { renamedCount: renamed };
@@ -668,19 +1215,32 @@ var LabelManager = (function () {
 
   function addSkipLabelToMessage(messageId) {
     var cfg = ConfigManager.getConfig();
-    var skipLabel = ensureInternalLabel(cfg.skipLabelName || 'AI/Skip');
+    var skipLabel = ensureInternalLabel(cfg.skipLabelName || 'AI/Skip', getColorPresetById('gray'));
     GmailService.modifyMessage(messageId, [skipLabel.id], []);
     return skipLabel;
   }
 
   return {
     SYSTEM_LABEL_IDS: SYSTEM_LABEL_IDS,
+    GMAIL_COLOR_PRESETS: GMAIL_COLOR_PRESETS,
+    LABEL_ICON_PRESETS: LABEL_ICON_PRESETS,
+    getIconPresetById: getIconPresetById,
+    findIconPresetIdByChar: findIconPresetIdByChar,
+    extractLabelIconAndBaseName: extractLabelIconAndBaseName,
+    applyIconToLabelName: applyIconToLabelName,
+    renameLabelWithIcon: renameLabelWithIcon,
+    getColorPresetById: getColorPresetById,
+    findColorPresetIdByHex: findColorPresetIdByHex,
+    pickDefaultColorPreset: pickDefaultColorPreset,
+    ensureLabelHasColor: ensureLabelHasColor,
     DEFAULT_SEMANTIC_TAXONOMY: DEFAULT_SEMANTIC_TAXONOMY,
     formatDefaultLabelName: formatDefaultLabelName,
     getLocalizedDescription: getLocalizedDescription,
     localizeDefaultLabelDescriptions: localizeDefaultLabelDescriptions,
     localizeDefaultGmailLabelNames: localizeDefaultGmailLabelNames,
     addSkipLabelToMessage: addSkipLabelToMessage,
+    applyColorPresetToLabel: applyColorPresetToLabel,
+    applyRecommendedColorsToDefaults: applyRecommendedColorsToDefaults,
     isSystemLabelId: isSystemLabelId,
     isInternalPluginLabelName: isInternalPluginLabelName,
     buildLabelContext: buildLabelContext,

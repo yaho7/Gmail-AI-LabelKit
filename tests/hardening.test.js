@@ -365,3 +365,486 @@ test('H12: Dry-run mode NEVER creates Gmail labels (even with addNeedsReviewLabe
   assert.equal(env.state.labelCreateCalls.length, createsBefore); // ZERO labels created!
   assert.equal(env.state.modifyCalls.length, 0); // ZERO Gmail modifications!
 });
+
+test('H13: Gmail official label colors & per-category distinct icons work cleanly', () => {
+  const env = setupReadyEnv();
+  const cfg = env.ctx.ConfigManager.getConfig();
+  const finance = cfg.labels.find((l) => l.key === 'finance');
+  const security = cfg.labels.find((l) => l.key === 'security');
+
+  // Default labels created with official Gmail palette colors
+  assert.equal(finance.colorBg, '#16a766');
+  assert.equal(security.colorBg, '#fb4c2f');
+
+  // Changing label color via detail action updates Gmail label color
+  env.ctx.onSaveLabelDetailAction({
+    parameters: { gmailLabelId: finance.gmailLabelId },
+    formInput: { label_enabled: 'true', description: 'Billing', automationLevel: 'label_only', colorPresetId: 'purple' }
+  });
+  const liveFinance = env.state.labels.find((l) => l.id === finance.gmailLabelId);
+  assert.equal(liveFinance.color.backgroundColor, '#a479e2');
+
+  // One-click apply recommended colors restores default curated colors
+  const applied = env.ctx.LabelManager.applyRecommendedColorsToDefaults();
+  assert.equal(applied.updatedCount, 10);
+  assert.equal(liveFinance.color.backgroundColor, '#16a766');
+
+  // Distinct icons per semantic category in sidebar UI
+  assert.equal(env.ctx.UITheme.labelIcon(finance).icon, 'DOLLAR');
+  assert.equal(env.ctx.UITheme.labelIcon(security).icon, 'MEMBERSHIP');
+  assert.equal(env.ctx.UITheme.labelIcon({ key: 'orders' }).icon, 'STORE');
+  assert.equal(env.ctx.UITheme.labelIcon({ key: 'promotions' }).icon, 'OFFER');
+  assert.equal(env.ctx.UITheme.labelIcon({ key: 'custom_1' }).icon, 'STAR');
+
+  // Verify syncLabelsWithGmail fetches real colors via labels.get even though labels.list omits color,
+  // and recognizes previously added labels (even with emoji prefix!)
+  liveFinance.name = '💰 财务账单';
+  liveFinance.color = { backgroundColor: '#fad165', textColor: '#000000' };
+  const syncRes = env.ctx.LabelManager.syncLabelsWithGmail();
+  assert.equal(syncRes.renamedCount, 1);
+  assert.equal(syncRes.colorSyncedCount, 1);
+  const syncedFinance = env.ctx.ConfigManager.getConfig().labels.find((l) => l.gmailLabelId === finance.gmailLabelId);
+  assert.equal(syncedFinance.name, '💰 财务账单');
+  assert.equal(syncedFinance.colorBg, '#fad165');
+  assert.equal(syncedFinance.key, 'finance');
+
+  // Custom labels created without explicit colorPresetId automatically get an official Gmail color
+  env.ctx.LabelManager.addCustomLabel('项目/核心客户', 'VIP clients', 'label_only');
+  const customCfg = env.ctx.ConfigManager.getConfig().labels.find((l) => l.name === '项目/核心客户');
+  assert.ok(customCfg && /^#[0-9a-f]{6}$/i.test(customCfg.colorBg), 'Custom label must get default Gmail color');
+  const liveCustom = env.state.labels.find((l) => l.id === customCfg.gmailLabelId);
+  assert.equal(liveCustom.color.backgroundColor, customCfg.colorBg);
+
+  // Mapped existing uncolored labels & existing-mode labels automatically receive colors on init & sync
+  const env2 = createGasEnv({
+    userLocale: 'zh-CN',
+    labels: [
+      { id: 'INBOX', name: 'INBOX', type: 'system' },
+      { id: 'UNREAD', name: 'UNREAD', type: 'system' },
+      { id: 'Label_old_fin', name: '财务账单', type: 'user' },
+      { id: 'Label_old_work', name: '工作/重要项目', type: 'user' }
+    ]
+  });
+  const hybridPlan = env2.ctx.LabelManager.buildInitializationPlan('hybrid', 'zh', 'zh-CN');
+  env2.ctx.LabelManager.applyInitializationPlan(hybridPlan, 'ALL', ['Label_old_work']);
+  const mappedFin = env2.ctx.ConfigManager.getConfig().labels.find((l) => l.gmailLabelId === 'Label_old_fin');
+  const mappedWork = env2.ctx.ConfigManager.getConfig().labels.find((l) => l.gmailLabelId === 'Label_old_work');
+  assert.equal(mappedFin.name, '💳 财务账单');
+  assert.equal(mappedFin.colorBg, '#16a766');
+  assert.ok(/^#[0-9a-f]{6}$/i.test(mappedWork.colorBg));
+
+  // Creating custom label via UI action prepends chosen icon (including nested label leaf!)
+  env2.ctx.onCreateCustomLabelAction({
+    commonEventObject: { userLocale: 'zh-CN' },
+    formInput: {
+      iconPresetId: 'work',
+      newLabelName: '客户/报价单',
+      newLabelDesc: 'Client quotes',
+      automationLevel: 'label_only',
+      colorPresetId: 'teal'
+    }
+  });
+  const createdWithIcon = env2.ctx.ConfigManager.getConfig().labels.find((l) => l.name === '客户/💼 报价单');
+  assert.ok(createdWithIcon && createdWithIcon.colorBg === '#2da2bb');
+
+  // Uncolored existing label enabled later gets auto-colored during syncLabelsWithGmail
+  const liveWork = env2.state.labels.find((l) => l.id === 'Label_old_work');
+  delete liveWork.color;
+  env2.ctx.LabelManager.updateLabelSetting('Label_old_work', { colorBg: '', colorText: '', colorExplicitNone: false });
+  env2.ctx.LabelManager.syncLabelsWithGmail();
+  assert.ok(liveWork.color && /^#[0-9a-f]{6}$/i.test(liveWork.color.backgroundColor));
+
+  // Explicit 'none' choice is respected and NOT overridden by sync
+  env2.ctx.LabelManager.applyColorPresetToLabel('Label_old_work', 'none');
+  env2.ctx.LabelManager.syncLabelsWithGmail();
+  assert.equal(liveWork.color, undefined);
+
+  // Optional label icons toggle: turning OFF restores built-in defaults to plain text, turning ON restores icons
+  env2.ctx.onToggleLabelIconsAction({
+    commonEventObject: { userLocale: 'zh-CN' },
+    formInput: { labelIconsEnabled: 'false' }
+  });
+  const finPlain = env2.ctx.ConfigManager.getConfig().labels.find((l) => l.gmailLabelId === 'Label_old_fin');
+  assert.equal(finPlain.name, '财务账单');
+  assert.equal(env2.ctx.ConfigManager.getConfig().labelIconsEnabled, false);
+
+  env2.ctx.onToggleLabelIconsAction({
+    commonEventObject: { userLocale: 'zh-CN' },
+    formInput: { labelIconsEnabled: 'true' }
+  });
+  const finIconAgain = env2.ctx.ConfigManager.getConfig().labels.find((l) => l.gmailLabelId === 'Label_old_fin');
+  assert.equal(finIconAgain.name, '💳 财务账单');
+  assert.equal(env2.ctx.ConfigManager.getConfig().labelIconsEnabled, true);
+
+  // Editing an existing custom label: add icon, swap icon, rename, and remove icon cleanly
+  env2.ctx.onSaveLabelDetailAction({
+    commonEventObject: { userLocale: 'zh-CN' },
+    parameters: { gmailLabelId: 'Label_old_work', filter: 'all', page: '0' },
+    formInput: {
+      label_enabled: 'true',
+      iconPresetId: 'project',
+      labelName: '工作/重要项目',
+      description: 'Key projects',
+      automationLevel: 'label_only',
+      colorPresetId: 'keep'
+    }
+  });
+  assert.equal(env2.state.labels.find((l) => l.id === 'Label_old_work').name, '工作/🚀 重要项目');
+
+  env2.ctx.onSaveLabelDetailAction({
+    commonEventObject: { userLocale: 'zh-CN' },
+    parameters: { gmailLabelId: 'Label_old_work', filter: 'all', page: '0' },
+    formInput: {
+      label_enabled: 'true',
+      iconPresetId: 'none',
+      labelName: '工作/核心项目',
+      description: 'Core projects',
+      automationLevel: 'label_only',
+      colorPresetId: 'keep'
+    }
+  });
+  assert.equal(env2.state.labels.find((l) => l.id === 'Label_old_work').name, '工作/核心项目');
+});
+
+test('H14: Gmail category filter skips Promotions/Social by default while preserving Updates (Cloudflare/bills in Primary), and cleans up JSON/log UX', () => {
+  const env = setupReadyEnv();
+  const financeLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'finance');
+  env.state.urlFetchHandler = () => ({
+    statusCode: 200,
+    body: {
+      choices: [{ message: { content: '<think>Analyzing Cloudflare pricing notice...</think>\n' + JSON.stringify({
+        label_ids: [financeLabel.gmailLabelId],
+        priority: 'normal',
+        requires_action: false,
+        requires_reply: false,
+        requires_attention: false,
+        uncertain: false,
+        reason: 'Cloudflare pricing update'
+      }) } }]
+    }
+  });
+
+  // Default state: onlyPrimaryCategory=true, all 4 Gmail native category tabs checked by default
+  assert.equal(env.ctx.ConfigManager.getConfig().onlyPrimaryCategory, true);
+  assert.deepEqual(
+    Array.from(env.ctx.ConfigManager.getConfig().enabledGmailCategoryTabs),
+    ['CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL', 'CATEGORY_UPDATES', 'CATEGORY_FORUMS']
+  );
+
+  // Batch query excludes all 4 enabled Gmail category tabs by default
+  const q = env.ctx.Scheduler.buildBatchQuery({ timeRange: '7d', customQuery: 'in:inbox' });
+  assert.ok(q.includes('-category:promotions'));
+  assert.ok(q.includes('-category:social'));
+  assert.ok(q.includes('-category:updates'));
+  assert.ok(q.includes('-category:forums'));
+
+  // 1. Promotions & Updates emails -> skipped by default with ZERO AI calls
+  env.makeMessage({
+    id: 'm_promo_tab',
+    subject: '50% off sale',
+    bodyText: 'Big promo',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_PROMOTIONS']
+  });
+  const promoRes = env.ctx.Scheduler.processSingleMessage('m_promo_tab');
+  assert.equal(promoRes.status, 'skipped');
+  assert.equal(promoRes.reason, 'skipped_category_promotions');
+  assert.equal(env.state.urlFetchCalls.length, 0);
+
+  env.makeMessage({
+    id: 'm_updates_default_skip',
+    subject: 'Routine update',
+    bodyText: 'Status notice',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_UPDATES']
+  });
+  const skipUpdRes = env.ctx.Scheduler.processSingleMessage('m_updates_default_skip');
+  assert.equal(skipUpdRes.status, 'skipped');
+  assert.equal(skipUpdRes.reason, 'skipped_category_updates');
+
+  // 2. When user unchecks Updates tab (because Updates appear in Primary), Cloudflare Updates email IS classified & <think> JSON parsed cleanly!
+  env.ctx.ConfigManager.saveConfig({ enabledGmailCategoryTabs: ['CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL'] });
+  env.makeMessage({
+    id: 'm_cloudflare_updates',
+    from: 'Cloudflare <noreply@cloudflare.com>',
+    subject: '[通知] Cloudflare Observability 定价变更',
+    bodyText: 'Pricing update effective Dec 1',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_UPDATES']
+  });
+  const cfRes = env.ctx.Scheduler.processSingleMessage('m_cloudflare_updates');
+  assert.equal(cfRes.status, 'classified');
+  assert.equal(env.state.urlFetchCalls.length, 1);
+
+  // 3. Manual classify on Promotions email still works when user explicitly triggers it
+  const manualPromo = env.ctx.Scheduler.processSingleMessage('m_promo_tab', { isManual: true });
+  assert.equal(manualPromo.status, 'classified');
+  assert.equal(env.state.urlFetchCalls.length, 2);
+
+  // 4. Turning onlyPrimaryCategory OFF allows Promotions emails to be auto-classified too
+  env.ctx.ConfigManager.saveConfig({ onlyPrimaryCategory: false });
+  env.makeMessage({
+    id: 'm_promo_allowed',
+    subject: 'Flash sale 70% off',
+    bodyText: 'Coupon inside',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_PROMOTIONS']
+  });
+  const allowedRes = env.ctx.Scheduler.processSingleMessage('m_promo_allowed');
+  assert.equal(allowedRes.status, 'classified');
+  assert.equal(env.state.urlFetchCalls.length, 3);
+
+  // 6. No raw internal slugs in UI & spam skips filtered out of Home recent activity
+  assert.ok(!env.ctx.I18n.formatSkipReason('schema_guard_label_only', 'zh-CN').includes('schema_guard'));
+  env.ctx.AppLogger.info('message_skipped', { skipReason: 'skipped_spam' });
+  const homeCard = env.ctx.HomeUI.buildHomeCard('zh-CN');
+  const recentWidgets = homeCard.sections[3].widgets;
+  assert.ok(!recentWidgets.some((w) => w.text && w.text.includes('垃圾邮件跳过')));
+});
+
+test('H15: Stale maxTokens=300 auto-migrates to >=2048 and finish_reason=length auto-retries with 4096 tokens', () => {
+  const env = setupReadyEnv();
+  const financeLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'finance');
+
+  // Simulate legacy v0.1/v0.2 saved UserProperties with maxTokens: 300
+  const rawCfg = env.ctx.ConfigManager.getConfig();
+  rawCfg.api.maxTokens = 300;
+  env.ctx.StateManager.writeChunkedJson('ALK_CONFIG_V1', rawCfg);
+  assert.equal(env.ctx.ConfigManager.getConfig().api.maxTokens, 2048);
+
+  // First call hits finish_reason='length' with truncated JSON; automatic 1-shot retry with 4096 succeeds (even with trailing comma!)
+  let callNum = 0;
+  env.state.urlFetchHandler = (_url, opts) => {
+    callNum++;
+    const payload = JSON.parse(opts.payload);
+    if (callNum === 1) {
+      assert.ok(payload.max_tokens >= 2048);
+      return {
+        statusCode: 200,
+        body: {
+          choices: [{ finish_reason: 'length', message: { content: '{"label_ids": ["' + financeLabel.gmailLabelId } }]
+        }
+      };
+    }
+    assert.equal(payload.max_tokens, 4096);
+    return {
+      statusCode: 200,
+      body: {
+        choices: [{
+          finish_reason: 'stop',
+          message: {
+            content: '{"label_ids":["' + financeLabel.gmailLabelId + '"],"priority":"normal","requires_action":false,"requires_reply":false,"requires_attention":false,"uncertain":false,"reason":"Cloudflare 定价通知",}'
+          }
+        }]
+      }
+    };
+  };
+
+  env.makeMessage({
+    id: 'm_cf_truncated',
+    from: 'Cloudflare <noreply@cloudflare.com>',
+    subject: '[通知] Cloudflare Observability 定价变更',
+    bodyText: 'Starting December 1, 2026, Cloudflare Observability will use volume-based pricing...',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_PERSONAL']
+  });
+
+  const res = env.ctx.Scheduler.processSingleMessage('m_cf_truncated');
+  assert.equal(callNum, 2);
+  assert.equal(res.status, 'classified');
+  assert.ok(env.state.messages.m_cf_truncated.labelIds.includes(financeLabel.gmailLabelId));
+});
+
+test('H16: MailPreprocessor strips trailing promo/cross-sell blocks & verbose Markdown URLs while preserving main body and deadlines', () => {
+  const env = createGasEnv();
+  const sampleEmail = [
+    '您好，您的订单 #20261201-8899 已发货，承运商：顺丰速运，预计明日送达。',
+    '实付金额：¥268.00，点击 [查看物流详情](https://shop.example.com/track/8899?utm_source=email&token=abc1234567890) 跟踪包裹。',
+    '',
+    '猜你喜欢',
+    '热销蓝牙耳机 限时特价 ¥199 立即抢购！',
+    '爆款机械键盘 满300减50 全场折扣！',
+    '关注我们',
+    '扫码下载官方 App 领取 100 元新人优惠券！',
+    '© 2026 Example Shop All Rights Reserved.'
+  ].join('\n');
+
+  const res = env.ctx.MailPreprocessor.cleanEmailBody(sampleEmail, 3000);
+  assert.ok(res.cleanedBody.includes('#20261201-8899'));
+  assert.ok(res.cleanedBody.includes('¥268.00'));
+  assert.ok(res.cleanedBody.includes('查看物流详情'));
+  assert.ok(!res.cleanedBody.includes('shop.example.com'));
+  assert.ok(!res.cleanedBody.includes('热销蓝牙耳机'));
+  assert.ok(!res.cleanedBody.includes('新人优惠券'));
+  assert.ok(!res.cleanedBody.includes('All Rights Reserved'));
+
+  // Head-biased truncation drops trailing ad fluff while extracting any critical due-date line
+  const longBody = '您的 12 月云服务账单已生成，订单号 INV-9001。\n' +
+    '正常服务说明内容。'.repeat(200) +
+    '\n限时促销广告内容'.repeat(200) +
+    '\n账单到期提醒：请于 2026-12-20 前完成待支付金额 $45.00。\n' +
+    '更多推荐商品买一送一。'.repeat(100);
+  const trunc = env.ctx.MailPreprocessor.cleanEmailBody(longBody, 600);
+  assert.equal(trunc.wasTruncated, true);
+  assert.ok(trunc.cleanedBody.includes('INV-9001'));
+  assert.ok(trunc.cleanedBody.includes('2026-12-20'));
+  assert.ok(!trunc.cleanedBody.includes('买一送一'));
+});
+
+test('H17: One-way Gmail tab fallback skips Promotions/Social (0 tokens), moves missed Primary ads to Promotions, and respects safety guards', () => {
+  const env = setupReadyEnv();
+  const promoLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'promotions');
+  const financeLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'finance');
+
+  // Default: Promotions/Social tabs are skipped BEFORE AI, and promotions label binds to CATEGORY_PROMOTIONS as Primary fallback
+  assert.equal(env.ctx.ConfigManager.getConfig().onlyPrimaryCategory, true);
+  assert.equal(promoLabel.gmailCategory, 'CATEGORY_PROMOTIONS');
+  assert.equal(financeLabel.gmailCategory, '');
+  assert.ok(!env.ctx.ConfigManager.ALLOWED_GMAIL_CATEGORIES.includes('CATEGORY_PERSONAL'));
+
+  // 0. Email already placed in Promotions by Gmail -> skipped immediately with ZERO AI calls (saves tokens!)
+  env.makeMessage({
+    id: 'm_already_in_promo',
+    subject: 'Daily Deals 80% OFF',
+    bodyText: 'Massive sale!',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_PROMOTIONS']
+  });
+  const skippedPromo = env.ctx.Scheduler.processSingleMessage('m_already_in_promo');
+  assert.equal(skippedPromo.status, 'skipped');
+  assert.equal(skippedPromo.reason, 'skipped_category_promotions');
+  assert.equal(env.state.urlFetchCalls.length, 0);
+
+  // 1. Promotional email slipped into Primary (CATEGORY_PERSONAL) -> gets Promotions label AND moves to CATEGORY_PROMOTIONS!
+  env.state.urlFetchHandler = () => ({
+    statusCode: 200,
+    body: {
+      choices: [{ message: { content: JSON.stringify({
+        label_ids: [promoLabel.gmailLabelId],
+        priority: 'low',
+        requires_action: false,
+        requires_reply: false,
+        requires_attention: false,
+        uncertain: false,
+        reason: 'Marketing promo email'
+      }) } }]
+    }
+  });
+  env.makeMessage({
+    id: 'm_missed_promo',
+    subject: 'Spring Sale 60% OFF',
+    bodyText: 'Limited time discount coupon!',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_PERSONAL']
+  });
+  const res1 = env.ctx.Scheduler.processSingleMessage('m_missed_promo');
+  assert.equal(res1.status, 'classified');
+  assert.equal(res1.appliedGmailCategory, 'CATEGORY_PROMOTIONS');
+  assert.ok(env.state.messages.m_missed_promo.labelIds.includes(promoLabel.gmailLabelId));
+  assert.ok(env.state.messages.m_missed_promo.labelIds.includes('CATEGORY_PROMOTIONS'));
+  assert.ok(!env.state.messages.m_missed_promo.labelIds.includes('CATEGORY_PERSONAL'));
+
+  // 2. Mixed Finance + Promotions email -> conservative rule keeps it in Primary!
+  env.state.urlFetchHandler = () => ({
+    statusCode: 200,
+    body: {
+      choices: [{ message: { content: JSON.stringify({
+        label_ids: [financeLabel.gmailLabelId, promoLabel.gmailLabelId],
+        priority: 'normal',
+        requires_action: false,
+        requires_reply: false,
+        requires_attention: false,
+        uncertain: false,
+        reason: 'Billing notice with promo'
+      }) } }]
+    }
+  });
+  env.makeMessage({
+    id: 'm_mixed_fin_promo',
+    subject: 'Your receipt + bonus offer',
+    bodyText: 'Payment received $15.',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_PERSONAL']
+  });
+  const res2 = env.ctx.Scheduler.processSingleMessage('m_mixed_fin_promo');
+  assert.equal(res2.appliedGmailCategory, '');
+  assert.ok(env.state.messages.m_mixed_fin_promo.labelIds.includes('CATEGORY_PERSONAL'));
+  assert.ok(!env.state.messages.m_mixed_fin_promo.labelIds.includes('CATEGORY_PROMOTIONS'));
+
+  // 3. AI fallback catches missed Social & Forums emails in Primary even without dedicated Social/Forums user labels!
+  env.state.urlFetchHandler = () => ({
+    statusCode: 200,
+    body: {
+      choices: [{ message: { content: JSON.stringify({
+        label_ids: [],
+        gmail_category: 'CATEGORY_SOCIAL',
+        priority: 'low',
+        requires_action: false,
+        requires_reply: false,
+        requires_attention: false,
+        uncertain: false,
+        reason: 'Social network like notification'
+      }) } }]
+    }
+  });
+  env.makeMessage({
+    id: 'm_missed_social',
+    subject: 'Alex liked your post',
+    bodyText: 'See who reacted to your post on SocialApp.',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_PERSONAL']
+  });
+  const resSocial = env.ctx.Scheduler.processSingleMessage('m_missed_social');
+  assert.equal(resSocial.appliedGmailCategory, 'CATEGORY_SOCIAL');
+  assert.ok(env.state.messages.m_missed_social.labelIds.includes('CATEGORY_SOCIAL'));
+  assert.ok(!env.state.messages.m_missed_social.labelIds.includes('CATEGORY_PERSONAL'));
+
+  // Forums fallback: works out of the box (all 4 tabs checked by default!), and stops if user unchecks Forums
+  env.state.urlFetchHandler = () => ({
+    statusCode: 200,
+    body: {
+      choices: [{ message: { content: JSON.stringify({
+        label_ids: [],
+        gmail_category: 'CATEGORY_FORUMS',
+        priority: 'low',
+        requires_action: false,
+        requires_reply: false,
+        requires_attention: false,
+        uncertain: false,
+        reason: 'Mailing list forum thread'
+      }) } }]
+    }
+  });
+  env.makeMessage({
+    id: 'm_missed_forum',
+    subject: '[oss-dev] RFC discussion digest',
+    bodyText: 'New replies in mailing list thread.',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_PERSONAL']
+  });
+  const resForum = env.ctx.Scheduler.processSingleMessage('m_missed_forum');
+  assert.equal(resForum.appliedGmailCategory, 'CATEGORY_FORUMS');
+  assert.ok(env.state.messages.m_missed_forum.labelIds.includes('CATEGORY_FORUMS'));
+  assert.ok(!env.state.messages.m_missed_forum.labelIds.includes('CATEGORY_PERSONAL'));
+
+  // If user unchecks Forums tab -> missed Primary forum thread stays in Primary
+  env.ctx.ConfigManager.saveConfig({
+    enabledGmailCategoryTabs: ['CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL']
+  });
+  env.makeMessage({
+    id: 'm_missed_forum_disabled_tab',
+    subject: '[oss-dev] RFC discussion 2',
+    bodyText: 'New replies in mailing list thread.',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_PERSONAL']
+  });
+  const resForumNotEnabled = env.ctx.Scheduler.processSingleMessage('m_missed_forum_disabled_tab');
+  assert.equal(resForumNotEnabled.appliedGmailCategory, '');
+
+  // Notifications default label binds to CATEGORY_UPDATES
+  const notifLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'notifications');
+  assert.equal(notifLabel.gmailCategory, 'CATEGORY_UPDATES');
+
+  // 4. User can explicitly unbind Promotions (gmailCategory='') and it stays unbound (even if AI suggests CATEGORY_PROMOTIONS)
+  env.ctx.onSaveLabelDetailAction({
+    commonEventObject: { userLocale: 'zh-CN' },
+    parameters: { gmailLabelId: promoLabel.gmailLabelId, filter: 'all', page: '0' },
+    formInput: {
+      label_enabled: 'true',
+      description: promoLabel.description,
+      automationLevel: 'label_only',
+      gmailCategory: '',
+      colorPresetId: 'keep'
+    }
+  });
+  assert.equal(env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'promotions').gmailCategory, '');
+});

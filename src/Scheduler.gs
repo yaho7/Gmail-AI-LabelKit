@@ -389,6 +389,7 @@ var Scheduler = (function () {
         addLabelIds: resolution.addLabelIds,
         removeLabelIds: resolution.removeLabelIds,
         appliedLevel: resolution.appliedLevel,
+        appliedGmailCategory: resolution.appliedGmailCategory || '',
         protectionReasons: resolution.protectionReasons,
         unknownLabelIds: aiOutcome.unknownLabelIds || [],
         usage: aiOutcome.usage,
@@ -551,8 +552,12 @@ var Scheduler = (function () {
         }
       }
 
-      // Fast exit: ZERO due candidates -> ZERO AI API calls!
+      // Fast exit: ZERO due candidates -> ZERO AI API calls (unless a background historical batch is running)
       if (candidateIds.length === 0) {
+        var bgBatchIdle = maybeContinueBackgroundBatch(started, timeBudgetMs, isInteractive);
+        var idleMsg = bgBatchIdle
+          ? ('无新邮件；后台历史整理进度 ' + bgBatchIdle.processed + '/' + bgBatchIdle.maxCount)
+          : '无新增待处理邮件';
         var idleRun = {
           at: new Date(nowMs).toISOString(),
           status: 'ok_no_new_mail',
@@ -561,7 +566,8 @@ var Scheduler = (function () {
           classified: 0,
           skipped: 0,
           errors: 0,
-          message: '无新增待处理邮件'
+          batchProgress: bgBatchIdle ? (bgBatchIdle.processed + '/' + bgBatchIdle.maxCount) : '',
+          message: idleMsg
         };
         StateManager.setLastRunInfo(idleRun);
         UsageManager.recordEvent({ runtimeMs: idleRun.durationMs });
@@ -617,6 +623,10 @@ var Scheduler = (function () {
         }
       }
 
+      if (!stoppedEarlyReason) {
+        maybeContinueBackgroundBatch(started, timeBudgetMs, isInteractive);
+      }
+
       var summaryStatus = errors > 0 ? 'completed_with_errors'
         : (stoppedEarlyReason || (historyBackpressure ? 'partial_backpressure' : 'ok'));
 
@@ -641,7 +651,25 @@ var Scheduler = (function () {
     });
   }
 
-  // --- Historical Email Batch Processing (Safe Pagination + Interactive Budget + User Lock) ---
+  // --- Historical Email Batch Processing (Safe Pagination + Interactive & Background Auto-Continue + User Lock) ---
+
+  function maybeContinueBackgroundBatch(runStartedMs, runBudgetMs, isInteractive) {
+    if (isInteractive) return null;
+    var batchState = StateManager.getBatchState();
+    if (!batchState || batchState.status !== 'running' || batchState.autoContinueInBackground === false) {
+      return null;
+    }
+    var remainingBudgetMs = runBudgetMs - (Date.now() - runStartedMs);
+    if (remainingBudgetMs < 20000) {
+      return null;
+    }
+    return runNextBatchStep({
+      _lockHeld: true,
+      isBackground: true,
+      maxDurationMs: Math.min(180000, remainingBudgetMs),
+      maxStepMessages: 50
+    });
+  }
 
   function buildBatchQuery(params) {
     var parts = [];
@@ -666,6 +694,25 @@ var Scheduler = (function () {
       parts.push('in:inbox newer_than:7d');
     }
 
+    var cfg = ConfigManager.getConfig();
+    var joinedSoFar = parts.join(' ');
+    if (cfg.onlyPrimaryCategory === true && !/\bcategory:/i.test(joinedSoFar)) {
+      var activeTabs = Array.isArray(cfg.enabledGmailCategoryTabs)
+        ? cfg.enabledGmailCategoryTabs
+        : ['CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL', 'CATEGORY_UPDATES', 'CATEGORY_FORUMS'];
+      var tabQueryMap = {
+        CATEGORY_PROMOTIONS: '-category:promotions',
+        CATEGORY_SOCIAL: '-category:social',
+        CATEGORY_UPDATES: '-category:updates',
+        CATEGORY_FORUMS: '-category:forums'
+      };
+      for (var tq = 0; tq < activeTabs.length; tq++) {
+        if (tabQueryMap[activeTabs[tq]]) {
+          parts.push(tabQueryMap[activeTabs[tq]]);
+        }
+      }
+    }
+
     parts.push('-in:spam -in:trash');
     return parts.join(' ');
   }
@@ -673,8 +720,9 @@ var Scheduler = (function () {
   function startBatchJob(params, runOptions) {
     var query = buildBatchQuery(params);
     var maxCount = Math.min(Math.max(parseInt(params.maxCount, 10) || 30, 1), 200);
-    var batchSize = Math.min(Math.max(parseInt(params.batchSize, 10) || 5, 1), 20);
+    var batchSize = Math.min(Math.max(parseInt(params.batchSize, 10) || 15, 1), 50);
     var dryRun = params.dryRun !== false;
+    var autoContinueInBackground = params.autoContinueInBackground !== false;
 
     var probe = GmailService.listMessages(query, 1);
 
@@ -686,6 +734,7 @@ var Scheduler = (function () {
       maxCount: maxCount,
       batchSize: batchSize,
       dryRun: dryRun,
+      autoContinueInBackground: autoContinueInBackground,
       processed: 0,
       classified: 0,
       skipped: 0,
@@ -707,6 +756,7 @@ var Scheduler = (function () {
    * - Fetches a page into pendingBatchIds ONLY when pendingBatchIds is empty.
    * - Consumes pendingBatchIds one by one; if execution time budget hits mid-page,
    *   unprocessed IDs remain in pendingBatchIds and are NEVER skipped!
+   * - In background trigger mode (opts.isBackground), advances across multiple pages up to maxStepMessages.
    */
   function runNextBatchStep(options) {
     var opts = options || {};
@@ -717,7 +767,7 @@ var Scheduler = (function () {
 
     var lockResult = withUserLock(opts, function () {
       var started = Date.now();
-      var timeBudgetMs = opts.maxDurationMs || INTERACTIVE_MAX_DURATION_MS;
+      var timeBudgetMs = opts.maxDurationMs !== undefined ? opts.maxDurationMs : INTERACTIVE_MAX_DURATION_MS;
       var remainingAllowed = state.maxCount - state.processed;
 
       if (remainingAllowed <= 0) {
@@ -728,40 +778,36 @@ var Scheduler = (function () {
         }));
       }
 
-      // Fetch next page ONLY when buffered page IDs are empty
-      if (state.pendingBatchIds.length === 0) {
-        if (state.hasFetchedFirstPage && !state.nextPageToken) {
-          return StateManager.setBatchState(Object.assign({}, state, {
-            status: 'completed',
-            lastMessage: '没有更多符合条件的邮件 / No more matching messages'
-          }));
-        }
-        var fetchCount = Math.min(state.batchSize || 5, remainingAllowed);
-        var page = GmailService.listMessages(state.query, fetchCount, state.nextPageToken || undefined);
-        state.hasFetchedFirstPage = true;
-        state.nextPageToken = page.nextPageToken || '';
-        state.pendingBatchIds = (page.messages || []).map(function (m) { return m.id; }).filter(Boolean);
-
-        if (state.pendingBatchIds.length === 0) {
-          return StateManager.setBatchState(Object.assign({}, state, {
-            status: 'completed',
-            nextPageToken: '',
-            lastMessage: '没有更多符合条件的邮件 / No more matching messages'
-          }));
-        }
-        // Persist fetched page before starting AI calls so timeout/crash cannot lose it
-        StateManager.setBatchState(state);
-      }
-
       var cfg = ConfigManager.getConfig();
       var labelContext = LabelManager.buildLabelContext(cfg);
-      var stepCap = Math.min(state.batchSize || 5, remainingAllowed);
+      var stepCap = opts.maxStepMessages
+        ? Math.min(opts.maxStepMessages, remainingAllowed)
+        : Math.min(state.batchSize || 15, remainingAllowed);
       var processedThisStep = 0;
 
-      while (state.pendingBatchIds.length > 0 && processedThisStep < stepCap && state.processed < state.maxCount) {
+      while (processedThisStep < stepCap && state.processed < state.maxCount) {
+        // Fetch next page ONLY when buffered page IDs are empty
+        if (state.pendingBatchIds.length === 0) {
+          if (state.hasFetchedFirstPage && !state.nextPageToken) {
+            break;
+          }
+          var fetchCount = Math.min(state.batchSize || 15, state.maxCount - state.processed, stepCap - processedThisStep);
+          var page = GmailService.listMessages(state.query, fetchCount, state.nextPageToken || undefined);
+          state.hasFetchedFirstPage = true;
+          state.nextPageToken = page.nextPageToken || '';
+          state.pendingBatchIds = (page.messages || []).map(function (m) { return m.id; }).filter(Boolean);
+
+          if (state.pendingBatchIds.length === 0) {
+            break;
+          }
+          // Persist fetched page before starting AI calls so timeout/crash cannot lose it
+          StateManager.setBatchState(state);
+        }
+
         if ((Date.now() - started) >= timeBudgetMs) {
           break;
         }
+
         var mid = state.pendingBatchIds[0];
         var res;
         try {
@@ -797,6 +843,11 @@ var Scheduler = (function () {
 
         // Checkpoint progress after each message so timeout never loses work
         StateManager.setBatchState(state);
+
+        // In interactive mode, stop after finishing the current fetched page if not background
+        if (!opts.isBackground && state.pendingBatchIds.length === 0) {
+          break;
+        }
       }
 
       var hasMore = state.processed < state.maxCount && (state.pendingBatchIds.length > 0 || Boolean(state.nextPageToken));
@@ -804,6 +855,8 @@ var Scheduler = (function () {
         state.status = 'completed';
         state.pendingBatchIds = [];
         state.lastMessage = '批量分类完成：共处理 ' + state.processed + ' 封（分类 ' + state.classified + '，跳过 ' + state.skipped + '，错误 ' + state.errors + '）';
+      } else if (state.autoContinueInBackground !== false && cfg.enabled) {
+        state.lastMessage = '已完成 ' + state.processed + '/' + state.maxCount + '（剩余将由后台定时任务静默继续，也可手动加速）';
       } else {
         state.lastMessage = '本批完成：进度 ' + state.processed + '/' + state.maxCount + '（点击“继续下一批”继续）';
       }

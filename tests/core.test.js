@@ -535,11 +535,11 @@ test('17. Full i18n: English locale generates English labels & descriptions, swi
   const planEn = env.ctx.LabelManager.buildInitializationPlan('default', 'en', 'en');
   assert.equal(planEn.suggestedCreate.length, 10);
   const finEn = planEn.suggestedCreate.find((l) => l.key === 'finance');
-  assert.equal(finEn.name, 'Finance');
+  assert.equal(finEn.name, '💳 Finance');
   assert.ok(finEn.description.includes('Payments, bills, invoices'));
 
   env.ctx.LabelManager.applyInitializationPlan(planEn, 'ALL', []);
-  const liveFinance = env.state.labels.find((l) => l.name === 'Finance');
+  const liveFinance = env.state.labels.find((l) => l.name === '💳 Finance');
   assert.ok(liveFinance);
 
   // Verify English prompt instructs English reason
@@ -557,8 +557,8 @@ test('17. Full i18n: English locale generates English labels & descriptions, swi
     }
   });
   const liveRenamed = env.state.labels.find((l) => l.id === liveFinance.id);
-  assert.equal(liveRenamed.name, '财务账单');
+  assert.equal(liveRenamed.name, '💳 财务账单');
   const updatedCfg = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'finance');
-  assert.equal(updatedCfg.name, '财务账单');
+  assert.equal(updatedCfg.name, '💳 财务账单');
   assert.ok(updatedCfg.description.includes('付款、账单'));
 });

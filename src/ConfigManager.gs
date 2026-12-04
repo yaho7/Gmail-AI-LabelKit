@@ -13,6 +13,8 @@ var ConfigManager = (function () {
   var ALLOWED_MODES = ['existing', 'default', 'hybrid'];
   var ALLOWED_NAMING_STYLES = ['zh', 'en', 'bilingual'];
   var ALLOWED_AUTOMATION_LEVELS = ['label_only', 'silent_read', 'auto_archive'];
+  var ALLOWED_GMAIL_CATEGORIES = ['', 'CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL', 'CATEGORY_UPDATES', 'CATEGORY_FORUMS'];
+  var DEFAULT_ENABLED_GMAIL_TABS = ['CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL', 'CATEGORY_UPDATES', 'CATEGORY_FORUMS'];
 
   var PROVIDER_PRESETS = [
     {
@@ -103,11 +105,16 @@ var ConfigManager = (function () {
       bufferSeconds: 60,
       labelMode: 'hybrid',
       labelNamingStyle: 'zh',
+      labelIconsEnabled: true,
       allowMultiLabel: true,
       nativeFilterFirst: true,
       skipAlreadyLabeled: true,
       skipArchived: true,
       skipRead: false,
+      onlyPrimaryCategory: true,
+      skipUpdatesAndForumsCategory: true,
+      enabledGmailCategoryTabs: ['CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL', 'CATEGORY_UPDATES', 'CATEGORY_FORUMS'],
+      gmailCategoryFallbackEnabled: true,
       maxBodyChars: 3000,
       maxMessagesPerRun: 20,
       maxCompensationMessages: 30,
@@ -132,7 +139,7 @@ var ConfigManager = (function () {
         baseUrl: 'https://api.openai.com/v1',
         model: 'gpt-4o-mini',
         useJsonMode: true,
-        maxTokens: 300,
+        maxTokens: 2048,
         temperature: 0.1
       },
       aiDataConsent: {
@@ -165,10 +172,20 @@ var ConfigManager = (function () {
     }
     var merged = Object.assign({}, defaults, saved);
     merged.api = Object.assign({}, defaults.api, saved.api || {});
+    // Auto-migrate legacy 300/800 maxTokens ceiling so thinking/reasoning models (e.g. Gemini 2.5 Flash) never truncate JSON
+    if (!merged.api.maxTokens || merged.api.maxTokens < 1500) {
+      merged.api.maxTokens = 2048;
+    }
     merged.aiDataConsent = Object.assign({}, defaults.aiDataConsent, saved.aiDataConsent || {});
     merged.apiHealth = Object.assign({}, defaults.apiHealth, saved.apiHealth || {});
     merged.backupApi = Object.assign({}, defaults.backupApi, saved.backupApi || {});
-    merged.labels = Array.isArray(saved.labels) ? saved.labels : [];
+    merged.labels = Array.isArray(saved.labels) ? saved.labels.map(function (l) {
+      if (l && typeof l === 'object' && l.gmailCategory === undefined) {
+        if (l.key === 'promotions') return Object.assign({}, l, { gmailCategory: 'CATEGORY_PROMOTIONS' });
+        if (l.key === 'notifications') return Object.assign({}, l, { gmailCategory: 'CATEGORY_UPDATES' });
+      }
+      return l;
+    }) : [];
     merged.excludedSenders = Array.isArray(saved.excludedSenders) ? saved.excludedSenders : [];
     merged.excludedLabelIds = Array.isArray(saved.excludedLabelIds) ? saved.excludedLabelIds : [];
     merged.statusLabelIds = Array.isArray(saved.statusLabelIds) ? saved.statusLabelIds : [];
@@ -214,11 +231,35 @@ var ConfigManager = (function () {
     next.logMaxEntries = clampInt(next.logMaxEntries, 20, 400, 150);
 
     next.enabled = Boolean(next.enabled);
+    next.labelIconsEnabled = next.labelIconsEnabled !== false;
     next.allowMultiLabel = next.allowMultiLabel !== false;
     next.nativeFilterFirst = true;
     next.skipAlreadyLabeled = next.skipAlreadyLabeled !== false;
     next.skipArchived = next.skipArchived !== false;
     next.skipRead = Boolean(next.skipRead);
+    next.onlyPrimaryCategory = next.onlyPrimaryCategory !== false;
+    next.skipUpdatesAndForumsCategory = Boolean(next.skipUpdatesAndForumsCategory);
+    if (Array.isArray(next.enabledGmailCategoryTabs)) {
+      var validTabs = [];
+      for (var gt = 0; gt < next.enabledGmailCategoryTabs.length; gt++) {
+        var cid = String(next.enabledGmailCategoryTabs[gt] || '').trim();
+        if (cid && ALLOWED_GMAIL_CATEGORIES.indexOf(cid) !== -1 && validTabs.indexOf(cid) === -1) {
+          validTabs.push(cid);
+        }
+      }
+      next.enabledGmailCategoryTabs = validTabs;
+    } else {
+      next.enabledGmailCategoryTabs = DEFAULT_ENABLED_GMAIL_TABS.slice();
+    }
+    // Backward compatibility: if caller explicitly toggled legacy skipUpdatesAndForumsCategory=true without passing enabledGmailCategoryTabs
+    if (input && input.skipUpdatesAndForumsCategory === true && !Array.isArray(input.enabledGmailCategoryTabs)) {
+      if (next.enabledGmailCategoryTabs.indexOf('CATEGORY_UPDATES') === -1) next.enabledGmailCategoryTabs.push('CATEGORY_UPDATES');
+      if (next.enabledGmailCategoryTabs.indexOf('CATEGORY_FORUMS') === -1) next.enabledGmailCategoryTabs.push('CATEGORY_FORUMS');
+    }
+    next.skipUpdatesAndForumsCategory =
+      next.enabledGmailCategoryTabs.indexOf('CATEGORY_UPDATES') !== -1 ||
+      next.enabledGmailCategoryTabs.indexOf('CATEGORY_FORUMS') !== -1;
+    next.gmailCategoryFallbackEnabled = next.gmailCategoryFallbackEnabled !== false;
     next.shortReplyContextEnabled = Boolean(next.shortReplyContextEnabled);
     next.addNeedsReviewLabel = Boolean(next.addNeedsReviewLabel);
     next.dryRun = Boolean(next.dryRun);
@@ -230,7 +271,8 @@ var ConfigManager = (function () {
     next.api.baseUrl = String(next.api.baseUrl || '').trim();
     next.api.model = String(next.api.model || '').trim();
     next.api.useJsonMode = Boolean(next.api.useJsonMode);
-    next.api.maxTokens = clampInt(next.api.maxTokens, 100, 1000, 300);
+    var rawMaxTok = parseInt(next.api.maxTokens, 10);
+    next.api.maxTokens = clampInt((!rawMaxTok || rawMaxTok < 1500) ? 2048 : rawMaxTok, 100, 8192, 2048);
     next.api.temperature = 0.1;
 
     next.backupApi.authorizedByUser = Boolean(next.backupApi.authorizedByUser);
@@ -252,6 +294,16 @@ var ConfigManager = (function () {
           var level = ALLOWED_AUTOMATION_LEVELS.indexOf(l.automationLevel) !== -1
             ? l.automationLevel
             : 'label_only';
+          var gmailCat = '';
+          if (l.gmailCategory !== undefined && l.gmailCategory !== null) {
+            gmailCat = ALLOWED_GMAIL_CATEGORIES.indexOf(String(l.gmailCategory)) !== -1
+              ? String(l.gmailCategory)
+              : '';
+          } else if (l.key === 'promotions') {
+            gmailCat = 'CATEGORY_PROMOTIONS';
+          } else if (l.key === 'notifications') {
+            gmailCat = 'CATEGORY_UPDATES';
+          }
           return {
             key: String(l.key || l.gmailLabelId),
             gmailLabelId: String(l.gmailLabelId),
@@ -261,10 +313,12 @@ var ConfigManager = (function () {
             description: String(l.description || '').trim().slice(0, 300),
             enabled: Boolean(l.enabled),
             automationLevel: level,
+            gmailCategory: gmailCat,
             isDefault: Boolean(l.isDefault),
             protectedCategory: Boolean(l.protectedCategory),
             colorBg: l.colorBg ? String(l.colorBg) : '',
-            colorText: l.colorText ? String(l.colorText) : ''
+            colorText: l.colorText ? String(l.colorText) : '',
+            colorExplicitNone: Boolean(l.colorExplicitNone)
           };
         });
     } else {
@@ -363,6 +417,8 @@ var ConfigManager = (function () {
     ALLOWED_MODES: ALLOWED_MODES,
     ALLOWED_NAMING_STYLES: ALLOWED_NAMING_STYLES,
     ALLOWED_AUTOMATION_LEVELS: ALLOWED_AUTOMATION_LEVELS,
+    ALLOWED_GMAIL_CATEGORIES: ALLOWED_GMAIL_CATEGORIES,
+    DEFAULT_ENABLED_GMAIL_TABS: DEFAULT_ENABLED_GMAIL_TABS,
     PROVIDER_PRESETS: PROVIDER_PRESETS,
     getPresetById: getPresetById,
     getDefaultConfig: getDefaultConfig,

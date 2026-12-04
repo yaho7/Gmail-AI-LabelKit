@@ -38,7 +38,7 @@
   "addOns": {
     "common": {
       "name": "AI LabelKit",
-      "logoUrl": "https://raw.githubusercontent.com/yaho7/Gmail-AI-LabelKit/main/assets/logo.png",
+      "logoUrl": "https://raw.githubusercontent.com/yaho7/Gmail-AI-LabelKit/main/assets/logo.png?v=2",
       "useLocaleFromApp": true,
       "layoutProperties": {
         "primaryColor": "#2563EB",

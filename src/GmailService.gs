@@ -10,7 +10,14 @@
  */
 
 var GmailService = (function () {
-  var ALLOWED_REMOVE_LABEL_IDS = ['UNREAD', 'INBOX'];
+  var GMAIL_CATEGORY_LABEL_IDS = [
+    'CATEGORY_PERSONAL',
+    'CATEGORY_SOCIAL',
+    'CATEGORY_PROMOTIONS',
+    'CATEGORY_UPDATES',
+    'CATEGORY_FORUMS'
+  ];
+  var ALLOWED_REMOVE_LABEL_IDS = ['UNREAD', 'INBOX'].concat(GMAIL_CATEGORY_LABEL_IDS);
   var FORBIDDEN_ADD_LABEL_IDS = ['INBOX', 'TRASH', 'SPAM', 'SENT', 'DRAFT'];
 
   function getProfile() {
@@ -22,19 +29,27 @@ var GmailService = (function () {
     return (resp && Array.isArray(resp.labels)) ? resp.labels : [];
   }
 
-  function createLabel(name) {
+  function getLabel(labelId) {
+    return Gmail.Users.Labels.get('me', String(labelId));
+  }
+
+  function createLabel(name, colorObj) {
     var cleanName = String(name || '').trim();
     if (!cleanName) {
       throw new Error('Label name cannot be empty.');
     }
-    return Gmail.Users.Labels.create(
-      {
-        name: cleanName,
-        labelListVisibility: 'labelShow',
-        messageListVisibility: 'show'
-      },
-      'me'
-    );
+    var resource = {
+      name: cleanName,
+      labelListVisibility: 'labelShow',
+      messageListVisibility: 'show'
+    };
+    if (colorObj && colorObj.backgroundColor && colorObj.textColor) {
+      resource.color = {
+        backgroundColor: String(colorObj.backgroundColor),
+        textColor: String(colorObj.textColor)
+      };
+    }
+    return Gmail.Users.Labels.create(resource, 'me');
   }
 
   function updateLabelName(labelId, newName) {
@@ -43,6 +58,21 @@ var GmailService = (function () {
       throw new Error('Label ID and new name are required.');
     }
     return Gmail.Users.Labels.patch({ name: cleanName }, 'me', String(labelId));
+  }
+
+  function updateLabelColor(labelId, colorObj) {
+    if (!labelId) {
+      throw new Error('Label ID is required.');
+    }
+    var patchBody = (colorObj && colorObj.backgroundColor && colorObj.textColor)
+      ? {
+        color: {
+          backgroundColor: String(colorObj.backgroundColor),
+          textColor: String(colorObj.textColor)
+        }
+      }
+      : { color: null };
+    return Gmail.Users.Labels.patch(patchBody, 'me', String(labelId));
   }
 
   /**
@@ -203,8 +233,10 @@ var GmailService = (function () {
   return {
     getProfile: getProfile,
     listLabels: listLabels,
+    getLabel: getLabel,
     createLabel: createLabel,
     updateLabelName: updateLabelName,
+    updateLabelColor: updateLabelColor,
     listHistory: listHistory,
     listMessages: listMessages,
     getMessage: getMessage,

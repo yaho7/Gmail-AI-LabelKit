@@ -93,9 +93,9 @@ function onToggleAutoClassify(e) {
   if (wantEnabled) {
     var binding = Security.checkKeyHostBinding(cfg.api.baseUrl, false);
     if (!Security.hasPrimaryApiKey() || !cfg.api.model || !binding.ok || !cfg.aiDataConsent || !cfg.aiDataConsent.accepted) {
+      var warnMsg = I18n.t('needValidApiMsg', lang);
       return CardService.newActionResponseBuilder()
-        .setNotification(CardService.newNotification().setText(I18n.t('needValidApiMsg', lang)))
-        .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildHomeCard(lang)))
+        .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildHomeCard(lang, { kind: 'warning', text: warnMsg })))
         .build();
     }
     if (!StateManager.isInitialized()) {
@@ -111,18 +111,21 @@ function onToggleAutoClassify(e) {
     : I18n.t('autoPausedMsg', lang);
 
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(msg))
-    .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildHomeCard(lang)))
+    .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildHomeCard(lang, { kind: updated.enabled ? 'success' : 'info', text: msg })))
     .build();
 }
 
 function onCheckNowAction(e) {
   var lang = I18n.resolveLanguage(e);
   var result = Scheduler.runScheduledCheck({ manualTrigger: true });
-  return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(result.message || result.status))
-    .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildHomeCard(lang)))
-    .build();
+  var note = result.message || result.status;
+  var bannerKind = (result.status === 'error' || result.status === 'locked') ? 'warning' : 'success';
+  var builder = CardService.newActionResponseBuilder()
+    .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildHomeCard(lang, { kind: bannerKind, text: note })));
+  if (result && result.classified > 0) {
+    builder.setStateChanged(true);
+  }
+  return builder.build();
 }
 
 function onManualClassifyMessage(e) {
@@ -136,16 +139,14 @@ function onManualClassifyMessage(e) {
     dryRun: isDryRun
   });
 
-  var note = (result.status === 'error' || result.status === 'locked' || result.status === 'deferred_budget')
-    ? (result.error || result.message || 'Error')
-    : ((result.matchedLabelNames && result.matchedLabelNames.length > 0)
-      ? (isDryRun ? '[' + I18n.t('statusDryRunTag', lang) + '] ' : '') + result.matchedLabelNames.join(', ')
-      : I18n.t('manualNoMatch', lang));
+  var builder = CardService.newActionResponseBuilder()
+    .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildMessageContextCard(messageId, lang, result)));
 
-  return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(note))
-    .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildMessageContextCard(messageId, lang, result)))
-    .build();
+  // Signal Gmail host that underlying message labels changed (clears contextual add-on cache)
+  if (!isDryRun && result && result.modified) {
+    builder.setStateChanged(true);
+  }
+  return builder.build();
 }
 
 function onAddAiSkipLabelAction(e) {
@@ -155,7 +156,7 @@ function onAddAiSkipLabelAction(e) {
     LabelManager.addSkipLabelToMessage(messageId);
   }
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(I18n.t('aiSkipAddedMsg', lang)))
+    .setStateChanged(true)
     .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildMessageContextCard(messageId, lang, null)))
     .build();
 }
@@ -175,7 +176,7 @@ function onOnboardingLanguageChange(e) {
   var form = (e && e.formInput) || {};
   var newLang = form.language === 'en' ? 'en' : 'zh-CN';
   var newStyle = newLang === 'en' ? 'en' : 'zh';
-  // Preserve unsaved URL/model inputs when switching language
+  // Preserve unsaved URL/model/consent inputs when switching language
   ConfigManager.saveConfig({
     language: newLang,
     labelNamingStyle: newStyle,
@@ -185,6 +186,9 @@ function onOnboardingLanguageChange(e) {
       model: form.model !== undefined ? form.model : undefined
     }
   });
+  if (form.aiDataConsent === 'true') {
+    ConfigManager.recordAiDataConsent(true, Security.safeExtractHost(form.baseUrl || ''));
+  }
   return CardService.newActionResponseBuilder()
     .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildOnboardingStep1Card(newLang)))
     .build();
@@ -203,6 +207,9 @@ function onOnboardingProviderChange(e) {
         useJsonMode: preset.useJsonMode
       }
     });
+  }
+  if (form.aiDataConsent === 'true') {
+    ConfigManager.recordAiDataConsent(true, Security.safeExtractHost((preset && preset.baseUrl) || ''));
   }
   return CardService.newActionResponseBuilder()
     .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildOnboardingStep1Card(lang)))
@@ -269,13 +276,33 @@ function onOpenOnboardingStep2(e) {
 
 function onOnboardingComplete(e) {
   var lang = I18n.resolveLanguage(e);
+  var form = (e && e.formInput) || {};
+  var formInputs = (e && e.formInputs) || {};
+  var hasFormSubmission = Object.keys(form).length > 0 || Object.keys(formInputs).length > 0;
+  var current = ConfigManager.getConfig();
+  var chosenHours = form.checkIntervalHours ? parseInt(form.checkIntervalHours, 10) : current.checkIntervalHours;
+  var onlyPrimary = hasFormSubmission
+    ? (form.onlyPrimaryCategory === 'true')
+    : (current.onlyPrimaryCategory !== false);
+  var gmailCatFallback = hasFormSubmission
+    ? (form.gmailCategoryFallbackEnabled === 'true')
+    : (current.gmailCategoryFallbackEnabled !== false);
+  var enabledTabs = hasFormSubmission
+    ? (Array.isArray(formInputs.enabledGmailCategoryTabs) ? formInputs.enabledGmailCategoryTabs : [])
+    : (Array.isArray(current.enabledGmailCategoryTabs) ? current.enabledGmailCategoryTabs : ConfigManager.DEFAULT_ENABLED_GMAIL_TABS);
   Scheduler.initializeBaseline({ dryRun: false });
-  var cfg = ConfigManager.saveConfig({ enabled: true });
+  var cfg = ConfigManager.saveConfig({
+    enabled: true,
+    checkIntervalHours: chosenHours || current.checkIntervalHours,
+    onlyPrimaryCategory: onlyPrimary,
+    gmailCategoryFallbackEnabled: gmailCatFallback,
+    enabledGmailCategoryTabs: enabledTabs
+  });
   Scheduler.syncTrigger(true, cfg.checkIntervalHours);
 
+  var msg = I18n.t('autoEnabledMsg', lang, { n: cfg.checkIntervalHours });
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(I18n.t('autoEnabledMsg', lang, { n: cfg.checkIntervalHours })))
-    .setNavigation(CardService.newNavigation().popToRoot().updateCard(HomeUI.buildHomeCard(lang)))
+    .setNavigation(CardService.newNavigation().popToRoot().updateCard(HomeUI.buildHomeCard(lang, { kind: 'success', text: msg })))
     .build();
 }
 
@@ -305,12 +332,13 @@ function onSyncLabelsAction(e) {
   var lang = I18n.resolveLanguage(e);
   var res = LabelManager.syncLabelsWithGmail();
   var msg = I18n.t('labelsSyncedMsg', lang, {
-    renamed: res.renamedCount,
+    renamed: res.renamedCount + (res.colorSyncedCount || 0),
     added: res.addedCount
   });
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(msg))
-    .setNavigation(CardService.newNavigation().updateCard(LabelsUI.buildLabelsCard(lang, 'all', 0)))
+    .setNavigation(CardService.newNavigation().updateCard(
+      LabelsUI.buildLabelsCard(lang, 'all', 0, { kind: 'success', text: msg })
+    ))
     .build();
 }
 
@@ -323,24 +351,86 @@ function onOpenLabelOptionsAction(e) {
 
 function onOpenLabelDetailAction(e) {
   var lang = I18n.resolveLanguage(e);
-  var gmailLabelId = (e && e.parameters && e.parameters.gmailLabelId) || '';
+  var params = (e && e.parameters) || {};
+  var gmailLabelId = params.gmailLabelId || '';
+  var returnFilter = params.filter || 'all';
+  var returnPage = parseInt(params.page, 10) || 0;
   return CardService.newActionResponseBuilder()
-    .setNavigation(CardService.newNavigation().pushCard(LabelsUI.buildLabelDetailCard(gmailLabelId, lang)))
+    .setNavigation(CardService.newNavigation().pushCard(
+      LabelsUI.buildLabelDetailCard(gmailLabelId, lang, returnFilter, returnPage)
+    ))
     .build();
 }
 
 function onSaveLabelDetailAction(e) {
   var lang = I18n.resolveLanguage(e);
-  var gmailLabelId = (e && e.parameters && e.parameters.gmailLabelId) || '';
+  var params = (e && e.parameters) || {};
+  var gmailLabelId = params.gmailLabelId || '';
+  var returnFilter = params.filter || 'all';
+  var returnPage = parseInt(params.page, 10) || 0;
   var form = (e && e.formInput) || {};
-  LabelManager.updateLabelSetting(gmailLabelId, {
+  var labelUpdates = {
     enabled: form.label_enabled === 'true',
     description: form.description || '',
     automationLevel: form.automationLevel || 'label_only'
-  });
+  };
+  if (form.gmailCategory !== undefined) {
+    labelUpdates.gmailCategory = form.gmailCategory || '';
+  }
+  LabelManager.updateLabelSetting(gmailLabelId, labelUpdates);
+
+  var gmailChanged = false;
+  if (form.labelName !== undefined || form.iconPresetId !== undefined) {
+    try {
+      var renameRes = LabelManager.renameLabelWithIcon(gmailLabelId, form.labelName, form.iconPresetId);
+      if (renameRes && renameRes.renamed) {
+        gmailChanged = true;
+      }
+    } catch (renameErr) {
+      return CardService.newActionResponseBuilder()
+        .setNotification(CardService.newNotification().setText(renameErr.message || String(renameErr)))
+        .build();
+    }
+  }
+
+  if (form.colorPresetId && form.colorPresetId !== 'keep') {
+    LabelManager.applyColorPresetToLabel(gmailLabelId, form.colorPresetId);
+    gmailChanged = true;
+  }
+  var builder = CardService.newActionResponseBuilder()
+    .setNavigation(CardService.newNavigation().popCard().updateCard(
+      LabelsUI.buildLabelsCard(lang, returnFilter, returnPage, { kind: 'success', text: I18n.t('savedOk', lang) })
+    ));
+  if (gmailChanged) builder.setStateChanged(true);
+  return builder.build();
+}
+
+function onToggleLabelIconsAction(e) {
+  var lang = I18n.resolveLanguage(e);
+  var form = (e && e.formInput) || {};
+  var wantIcons = form.labelIconsEnabled === 'true';
+  var cfg = ConfigManager.getConfig();
+  var res = LabelManager.localizeDefaultGmailLabelNames(cfg.language, cfg.labelNamingStyle, wantIcons);
+  var msg = wantIcons
+    ? I18n.t('labelIconsEnabledMsg', lang, { n: res.renamedCount })
+    : I18n.t('labelIconsDisabledMsg', lang, { n: res.renamedCount });
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(I18n.t('savedOk', lang)))
-    .setNavigation(CardService.newNavigation().popCard().updateCard(LabelsUI.buildLabelsCard(lang, 'all', 0)))
+    .setStateChanged(true)
+    .setNavigation(CardService.newNavigation().updateCard(
+      LabelsUI.buildLabelOptionsCard(lang, { kind: 'success', text: msg })
+    ))
+    .build();
+}
+
+function onApplyDefaultColorsAction(e) {
+  var lang = I18n.resolveLanguage(e);
+  var res = LabelManager.applyRecommendedColorsToDefaults();
+  var msg = I18n.t('colorsAppliedMsg', lang, { n: res.updatedCount });
+  return CardService.newActionResponseBuilder()
+    .setStateChanged(true)
+    .setNavigation(CardService.newNavigation().popToRoot().updateCard(
+      LabelsUI.buildLabelsCard(lang, 'all', 0, { kind: 'success', text: msg })
+    ))
     .build();
 }
 
@@ -355,10 +445,22 @@ function onCreateCustomLabelAction(e) {
   var lang = I18n.resolveLanguage(e);
   var form = (e && e.formInput) || {};
   try {
-    LabelManager.addCustomLabel(form.newLabelName, form.newLabelDesc, form.automationLevel || 'label_only');
+    var iconPreset = form.iconPresetId ? LabelManager.getIconPresetById(form.iconPresetId) : null;
+    var finalName = iconPreset && iconPreset.icon
+      ? LabelManager.applyIconToLabelName(form.newLabelName, iconPreset.icon)
+      : form.newLabelName;
+    LabelManager.addCustomLabel(
+      finalName,
+      form.newLabelDesc,
+      form.automationLevel || 'label_only',
+      form.colorPresetId || '',
+      form.gmailCategory || ''
+    );
     return CardService.newActionResponseBuilder()
-      .setNotification(CardService.newNotification().setText(I18n.t('labelCreatedMsg', lang)))
-      .setNavigation(CardService.newNavigation().popToRoot().updateCard(LabelsUI.buildLabelsCard(lang, 'all', 0)))
+      .setStateChanged(true)
+      .setNavigation(CardService.newNavigation().popToRoot().updateCard(
+        LabelsUI.buildLabelsCard(lang, 'all', 0, { kind: 'success', text: I18n.t('labelCreatedMsg', lang) })
+      ))
       .build();
   } catch (err) {
     return CardService.newActionResponseBuilder()
@@ -382,9 +484,10 @@ function onRefreshInitPlanAction(e) {
   var lang = I18n.resolveLanguage(e);
   var form = (e && e.formInput) || {};
   var fromOnboarding = e && e.parameters && e.parameters.fromOnboarding === 'true';
+  var includeIcons = form.labelIconsEnabled === 'true';
   return CardService.newActionResponseBuilder()
     .setNavigation(CardService.newNavigation().updateCard(
-      LabelsUI.buildInitPlanCard(lang, form.labelMode, form.labelNamingStyle, fromOnboarding)
+      LabelsUI.buildInitPlanCard(lang, form.labelMode, form.labelNamingStyle, fromOnboarding, includeIcons)
     ))
     .build();
 }
@@ -392,12 +495,16 @@ function onRefreshInitPlanAction(e) {
 function onConfirmInitPlanAction(e) {
   var lang = I18n.resolveLanguage(e);
   var params = (e && e.parameters) || {};
+  var form = (e && e.formInput) || {};
   var formInputs = (e && e.formInputs) || {};
   var fromOnboarding = params.fromOnboarding === 'true';
   var mode = params.mode || 'hybrid';
   var namingStyle = params.namingStyle || (lang === 'en' ? 'en' : 'zh');
+  var includeIcons = params.includeIcons !== undefined
+    ? params.includeIcons === 'true'
+    : (form.labelIconsEnabled !== undefined ? form.labelIconsEnabled === 'true' : undefined);
 
-  var plan = LabelManager.buildInitializationPlan(mode, namingStyle, lang);
+  var plan = LabelManager.buildInitializationPlan(mode, namingStyle, lang, includeIcons);
   var confirmedCreateKeys = Array.isArray(formInputs.confirmedCreateKeys) ? formInputs.confirmedCreateKeys : [];
   var confirmedExtraIds = Array.isArray(formInputs.confirmedExtraIds) ? formInputs.confirmedExtraIds : [];
 
@@ -410,8 +517,9 @@ function onConfirmInitPlanAction(e) {
   }
 
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(I18n.t('savedOk', lang)))
-    .setNavigation(CardService.newNavigation().popToRoot().updateCard(LabelsUI.buildLabelsCard(lang, 'all', 0)))
+    .setNavigation(CardService.newNavigation().popToRoot().updateCard(
+      LabelsUI.buildLabelsCard(lang, 'all', 0, { kind: 'success', text: I18n.t('savedOk', lang) })
+    ))
     .build();
 }
 
@@ -423,6 +531,8 @@ function onSettingsProviderChange(e) {
   var lang = I18n.resolveLanguage(e);
   var form = (e && e.formInput) || {};
   var preset = ConfigManager.getPresetById(form.provider);
+  // Clear cached model list from previous provider to prevent picking mismatched model IDs
+  StateManager.setCachedModels([]);
   if (preset) {
     ConfigManager.saveConfig({
       api: {
@@ -435,6 +545,25 @@ function onSettingsProviderChange(e) {
   }
   return CardService.newActionResponseBuilder()
     .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildSettingsCard(lang)))
+    .build();
+}
+
+function onSettingsModelPickAction(e) {
+  var lang = I18n.resolveLanguage(e);
+  var form = (e && e.formInput) || {};
+  var picked = String(form.pickedModel || '').trim();
+  var draft = {
+    provider: form.provider,
+    baseUrl: form.baseUrl !== undefined ? String(form.baseUrl).trim() : undefined,
+    model: picked || String(form.model || '').trim(),
+    checkIntervalHours: form.checkIntervalHours,
+    language: form.language
+  };
+  var banner = picked
+    ? { kind: 'info', text: I18n.t('modelPickedMsg', lang, { model: picked }) }
+    : null;
+  return CardService.newActionResponseBuilder()
+    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildSettingsCard(lang, banner, draft)))
     .build();
 }
 
@@ -493,7 +622,6 @@ function onSaveBasicSettingsAction(e) {
     : { kind: 'success', text: I18n.t('savedOk', newLang) };
 
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(banner.text))
     .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildSettingsCard(newLang, banner)))
     .build();
 }
@@ -502,7 +630,7 @@ function onTestConnectionAction(e) {
   var lang = I18n.resolveLanguage(e);
   var form = (e && e.formInput) || {};
   var cfg = ConfigManager.getConfig();
-  var baseUrl = String(form.baseUrl || cfg.api.baseUrl || '').trim();
+  var baseUrl = String(form.baseUrl !== undefined ? form.baseUrl : (cfg.api.baseUrl || '')).trim();
   var typedKey = form.apiKey && String(form.apiKey).trim() ? String(form.apiKey).trim() : '';
 
   if (typedKey) {
@@ -511,17 +639,23 @@ function onTestConnectionAction(e) {
 
   var chosenModel = (form.pickedModel && String(form.pickedModel).trim())
     ? String(form.pickedModel).trim()
-    : String(form.model || cfg.api.model || '').trim();
+    : String(form.model !== undefined ? form.model : (cfg.api.model || '')).trim();
 
   var res = AIService.testConnection({
     baseUrl: baseUrl,
     model: chosenModel
   });
 
+  var draft = {
+    provider: form.provider || cfg.api.provider,
+    baseUrl: baseUrl,
+    model: chosenModel,
+    checkIntervalHours: form.checkIntervalHours || cfg.checkIntervalHours,
+    language: form.language || cfg.language
+  };
   var banner = { kind: res.ok ? 'success' : 'error', text: res.message };
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(res.message))
-    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildSettingsCard(lang, banner)))
+    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildSettingsCard(lang, banner, draft)))
     .build();
 }
 
@@ -529,17 +663,23 @@ function onFetchModelsAction(e) {
   var lang = I18n.resolveLanguage(e);
   var form = (e && e.formInput) || {};
   var cfg = ConfigManager.getConfig();
-  var baseUrl = String(form.baseUrl || cfg.api.baseUrl || '').trim();
+  var baseUrl = String(form.baseUrl !== undefined ? form.baseUrl : (cfg.api.baseUrl || '')).trim();
 
   if (form.apiKey && String(form.apiKey).trim()) {
     Security.setPrimaryApiKey(form.apiKey, baseUrl);
   }
 
   var res = AIService.fetchModels({ baseUrl: baseUrl });
+  var draft = {
+    provider: form.provider || cfg.api.provider,
+    baseUrl: baseUrl,
+    model: form.model !== undefined ? String(form.model).trim() : (cfg.api.model || ''),
+    checkIntervalHours: form.checkIntervalHours || cfg.checkIntervalHours,
+    language: form.language || cfg.language
+  };
   var banner = { kind: res.ok ? 'success' : 'warning', text: res.message };
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(res.message))
-    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildSettingsCard(lang, banner)))
+    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildSettingsCard(lang, banner, draft)))
     .build();
 }
 
@@ -560,9 +700,11 @@ function onSaveUsageBudgetAction(e) {
     maxBodyChars: form.maxBodyChars,
     bufferSeconds: form.bufferSeconds
   });
+  var msg = I18n.t('savedOk', lang);
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(I18n.t('savedOk', lang)))
-    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildUsageBudgetCard(lang)))
+    .setNavigation(CardService.newNavigation().updateCard(
+      SettingsUI.buildUsageBudgetCard(lang, { kind: 'success', text: msg })
+    ))
     .build();
 }
 
@@ -578,13 +720,23 @@ function onOpenPrivacySecurityAction(e) {
 function onSavePrivacySecurityAction(e) {
   var lang = I18n.resolveLanguage(e);
   var form = (e && e.formInput) || {};
+  var formInputs = (e && e.formInputs) || {};
   var cfg = ConfigManager.getConfig();
+  var hasTabsField = Array.isArray(formInputs.enabledGmailCategoryTabs);
+  var selectedTabs = hasTabsField
+    ? formInputs.enabledGmailCategoryTabs
+    : (form.skipUpdatesAndForumsCategory === 'true'
+      ? ['CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL', 'CATEGORY_UPDATES', 'CATEGORY_FORUMS']
+      : (Array.isArray(cfg.enabledGmailCategoryTabs) ? cfg.enabledGmailCategoryTabs : ConfigManager.DEFAULT_ENABLED_GMAIL_TABS));
   ConfigManager.saveConfig({
     dryRun: form.dryRun === 'true',
     allowMultiLabel: form.allowMultiLabel === 'true',
     skipAlreadyLabeled: form.skipAlreadyLabeled === 'true',
     skipArchived: form.skipArchived === 'true',
     skipRead: form.skipRead === 'true',
+    onlyPrimaryCategory: form.onlyPrimaryCategory === 'true',
+    enabledGmailCategoryTabs: selectedTabs,
+    gmailCategoryFallbackEnabled: form.gmailCategoryFallbackEnabled === 'true',
     sensitiveEmailExclusion: form.sensitiveEmailExclusion === 'true',
     addNeedsReviewLabel: form.addNeedsReviewLabel === 'true',
     shortReplyContextEnabled: form.shortReplyContextEnabled === 'true',
@@ -596,9 +748,11 @@ function onSavePrivacySecurityAction(e) {
   });
   ConfigManager.recordAiDataConsent(form.aiDataConsent === 'true', Security.safeExtractHost(cfg.api.baseUrl));
 
+  var msg = I18n.t('savedOk', lang);
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(I18n.t('savedOk', lang)))
-    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildPrivacySecurityCard(lang)))
+    .setNavigation(CardService.newNavigation().updateCard(
+      SettingsUI.buildPrivacySecurityCard(lang, { kind: 'success', text: msg })
+    ))
     .build();
 }
 
@@ -619,46 +773,44 @@ function onStartBatchAction(e) {
     labelFilter: form.labelFilter || '',
     customQuery: form.customQuery || '',
     maxCount: form.maxCount || 30,
-    dryRun: form.batchDryRun === 'true'
+    dryRun: form.batchDryRun === 'true',
+    autoContinueInBackground: form.batchAutoContinue === 'true'
   });
-  return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(state.lastMessage || state.status))
-    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildBatchCard(lang)))
-    .build();
+  var builder = CardService.newActionResponseBuilder()
+    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildBatchCard(lang)));
+  if (!state.dryRun && state.classified > 0) builder.setStateChanged(true);
+  return builder.build();
 }
 
 function onBatchNextStepAction(e) {
   var lang = I18n.resolveLanguage(e);
   var state = Scheduler.runNextBatchStep();
-  return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(state.lastMessage || state.status))
-    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildBatchCard(lang)))
-    .build();
+  var builder = CardService.newActionResponseBuilder()
+    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildBatchCard(lang)));
+  if (!state.dryRun && state.classified > 0) builder.setStateChanged(true);
+  return builder.build();
 }
 
 function onBatchPauseAction(e) {
   var lang = I18n.resolveLanguage(e);
-  var state = Scheduler.pauseBatchJob();
+  Scheduler.pauseBatchJob();
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(state.lastMessage))
     .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildBatchCard(lang)))
     .build();
 }
 
 function onBatchResumeAction(e) {
   var lang = I18n.resolveLanguage(e);
-  var state = Scheduler.resumeBatchJob();
+  Scheduler.resumeBatchJob();
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(state.lastMessage))
     .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildBatchCard(lang)))
     .build();
 }
 
 function onBatchRetryAction(e) {
   var lang = I18n.resolveLanguage(e);
-  var state = Scheduler.retryFailedBatch();
+  Scheduler.retryFailedBatch();
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(state.lastMessage))
     .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildBatchCard(lang)))
     .build();
 }
@@ -676,7 +828,23 @@ function onBatchResetAction(e) {
 function onOpenLogsAction(e) {
   var lang = I18n.resolveLanguage(e);
   return CardService.newActionResponseBuilder()
-    .setNavigation(CardService.newNavigation().pushCard(SettingsUI.buildLogsCard(lang)))
+    .setNavigation(CardService.newNavigation().pushCard(SettingsUI.buildLogsCard(lang, 'all')))
+    .build();
+}
+
+function onLogsFilterChange(e) {
+  var lang = I18n.resolveLanguage(e);
+  var filter = (e && e.formInput && e.formInput.logFilter) || 'all';
+  return CardService.newActionResponseBuilder()
+    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildLogsCard(lang, filter)))
+    .build();
+}
+
+function onRefreshLogsAction(e) {
+  var lang = I18n.resolveLanguage(e);
+  var filter = (e && e.parameters && e.parameters.logFilter) || (e && e.formInput && e.formInput.logFilter) || 'all';
+  return CardService.newActionResponseBuilder()
+    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildLogsCard(lang, filter)))
     .build();
 }
 
@@ -684,8 +852,9 @@ function onClearLogsAction(e) {
   var lang = I18n.resolveLanguage(e);
   AppLogger.clearLogs();
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(I18n.t('logsClearedMsg', lang)))
-    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildLogsCard(lang)))
+    .setNavigation(CardService.newNavigation().updateCard(
+      SettingsUI.buildLogsCard(lang, 'all', { kind: 'success', text: I18n.t('logsClearedMsg', lang) })
+    ))
     .build();
 }
 
@@ -711,9 +880,43 @@ function onSaveBackupApiAction(e) {
       model: form.backupModel || ''
     }
   });
+  var msg = I18n.t('savedOk', lang);
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(I18n.t('savedOk', lang)))
-    .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildBackupApiCard(lang)))
+    .setNavigation(CardService.newNavigation().updateCard(
+      SettingsUI.buildBackupApiCard(lang, { kind: 'success', text: msg })
+    ))
+    .build();
+}
+
+function onTestBackupConnectionAction(e) {
+  var lang = I18n.resolveLanguage(e);
+  var form = (e && e.formInput) || {};
+  var cfg = ConfigManager.getConfig();
+  var backupUrl = String(form.backupBaseUrl !== undefined ? form.backupBaseUrl : (cfg.backupApi.baseUrl || '')).trim();
+  var backupModel = String(form.backupModel !== undefined ? form.backupModel : (cfg.backupApi.model || '')).trim();
+  var typedKey = form.backupApiKey && String(form.backupApiKey).trim() ? String(form.backupApiKey).trim() : '';
+
+  if (typedKey) {
+    Security.setBackupApiKey(typedKey, backupUrl);
+  }
+
+  var res = AIService.testConnection({
+    baseUrl: backupUrl,
+    model: backupModel,
+    useBackup: true
+  });
+
+  var draft = {
+    authorizedByUser: form.backupAuthorized === 'true',
+    enabled: form.backupEnabled === 'true',
+    baseUrl: backupUrl,
+    model: backupModel
+  };
+  var banner = { kind: res.ok ? 'success' : 'error', text: res.message };
+  return CardService.newActionResponseBuilder()
+    .setNavigation(CardService.newNavigation().updateCard(
+      SettingsUI.buildBackupApiCard(lang, banner, draft)
+    ))
     .build();
 }
 
@@ -730,13 +933,18 @@ function onImportConfigAction(e) {
   try {
     var parsed = JSON.parse(String(form.importJson || ''));
     ConfigManager.importSafeConfig(parsed);
+    var msg = I18n.t('importSuccessMsg', lang);
     return CardService.newActionResponseBuilder()
-      .setNotification(CardService.newNotification().setText(I18n.t('importSuccessMsg', lang)))
-      .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildImportExportCard(lang)))
+      .setNavigation(CardService.newNavigation().updateCard(
+        SettingsUI.buildImportExportCard(lang, { kind: 'success', text: msg })
+      ))
       .build();
   } catch (err) {
+    var errMsg = err && err.message ? err.message : String(err);
     return CardService.newActionResponseBuilder()
-      .setNotification(CardService.newNotification().setText(err.message))
+      .setNavigation(CardService.newNavigation().updateCard(
+        SettingsUI.buildImportExportCard(lang, { kind: 'error', text: errMsg })
+      ))
       .build();
   }
 }
@@ -755,7 +963,6 @@ function onStopAutomationAction(e) {
   Scheduler.stopAutomationAndDeleteTriggers();
   var msg = I18n.t('stoppedAllMsg', lang);
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(msg))
     .setNavigation(CardService.newNavigation().updateCard(
       SettingsUI.buildResetDataCard(lang, { kind: 'success', text: msg })
     ))
@@ -767,7 +974,6 @@ function onClearAllApiKeysAction(e) {
   Security.clearAllApiKeys();
   var msg = I18n.t('keysClearedMsg', lang);
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(msg))
     .setNavigation(CardService.newNavigation().updateCard(
       SettingsUI.buildResetDataCard(lang, { kind: 'success', text: msg })
     ))
@@ -789,7 +995,6 @@ function onResetConfigAction(e) {
   Scheduler.resetConfiguration();
   var msg = I18n.t('configResetMsg', lang);
   return CardService.newActionResponseBuilder()
-    .setNotification(CardService.newNotification().setText(msg))
     .setNavigation(CardService.newNavigation().updateCard(
       SettingsUI.buildResetDataCard(lang, { kind: 'success', text: msg })
     ))

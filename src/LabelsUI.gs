@@ -1,8 +1,9 @@
 /**
- * AI LabelKit - LabelsUI.gs (UI/UX 2.0)
- * - Clean paginated & filterable Gmail label list (prevents oversized cards on large mailboxes)
- * - Displays actual Gmail label colors when available
- * - Dedicated Label Detail editor card
+ * AI LabelKit - LabelsUI.gs (UI/UX 2.1)
+ * - Clean paginated & filterable Gmail label list (all / enabled / disabled / automated)
+ * - Preserves filter & page when editing label details
+ * - Displays actual Gmail label colors, distinct category icons, and semantic level tags
+ * - Dedicated Label Detail editor card with protected-category safety banner
  * - Low-frequency mode/presets/add-custom tools isolated into secondary cards
  */
 
@@ -15,16 +16,34 @@ var LabelsUI = (function () {
     return I18n.t('modeHybrid', lang);
   }
 
-  function buildLabelsCard(lang, filterMode, pageIndex) {
+  function getModeDesc(mode, lang) {
+    if (mode === 'existing') return I18n.t('modeExistingDesc', lang);
+    if (mode === 'default') return I18n.t('modeDefaultDesc', lang);
+    return I18n.t('modeHybridDesc', lang);
+  }
+
+  function buildLabelsCard(lang, filterMode, pageIndex, banner) {
     var t = function (k, v) { return I18n.t(k, lang, v); };
     var cfg = ConfigManager.getConfig();
     var allLabels = cfg.labels || [];
     var filter = filterMode || 'all';
     var page = Math.max(0, parseInt(pageIndex, 10) || 0);
 
+    var enabledCount = 0;
+    var automatedCount = 0;
+    for (var k = 0; k < allLabels.length; k++) {
+      if (allLabels[k].enabled) {
+        enabledCount++;
+        if (allLabels[k].automationLevel && allLabels[k].automationLevel !== 'label_only') {
+          automatedCount++;
+        }
+      }
+    }
+
     var filtered = allLabels.filter(function (l) {
       if (filter === 'enabled') return Boolean(l.enabled);
       if (filter === 'disabled') return !l.enabled;
+      if (filter === 'automated') return Boolean(l.enabled && l.automationLevel && l.automationLevel !== 'label_only');
       return true;
     });
 
@@ -32,7 +51,6 @@ var LabelsUI = (function () {
     if (page >= totalPages) page = totalPages - 1;
     var start = page * PAGE_SIZE;
     var pageItems = filtered.slice(start, start + PAGE_SIZE);
-    var enabledCount = allLabels.filter(function (l) { return l.enabled; }).length;
 
     var filterInput = CardService.newSelectionInput()
       .setType(CardService.SelectionInputType.DROPDOWN)
@@ -41,10 +59,14 @@ var LabelsUI = (function () {
       .addItem(t('filterAll') + ' (' + allLabels.length + ')', 'all', filter === 'all')
       .addItem(t('filterEnabled') + ' (' + enabledCount + ')', 'enabled', filter === 'enabled')
       .addItem(t('filterDisabled') + ' (' + (allLabels.length - enabledCount) + ')', 'disabled', filter === 'disabled')
+      .addItem(t('filterAutomated') + ' (' + automatedCount + ')', 'automated', filter === 'automated')
       .setOnChangeAction(CardService.newAction().setFunctionName('onLabelsFilterChange'));
 
-    var controlSection = CardService.newCardSection()
-      .addWidget(filterInput);
+    var controlSection = CardService.newCardSection();
+    if (banner && banner.text) {
+      controlSection.addWidget(UITheme.noticeBanner(banner.kind || 'success', banner.text));
+    }
+    controlSection.addWidget(filterInput);
 
     var listHeader = t('labelsSubtitle') + ' (' + filtered.length + ')' +
       (totalPages > 1 ? ' · ' + (page + 1) + '/' + totalPages : '');
@@ -57,20 +79,33 @@ var LabelsUI = (function () {
         var lbl = pageItems[i];
         var dot = UITheme.gmailColorDot(lbl.colorBg);
         var stateLabel = lbl.enabled ? t('labelEnabled') : t('labelDisabled');
-        var levelHtml = lbl.enabled ? UITheme.levelTag(lbl.automationLevel, lang) : UITheme.muted(stateLabel);
-        var titleHtml = dot + UITheme.bold(lbl.name);
-        var topText = lbl.enabled
-          ? stateLabel + ' · ' + I18n.formatLevelShort(lbl.automationLevel, lang)
-          : stateLabel;
+        var levelHtml = lbl.enabled
+          ? UITheme.levelTag(lbl.automationLevel, lang)
+          : UITheme.muted(stateLabel);
+        var nameHtml = lbl.enabled ? UITheme.bold(lbl.name) : UITheme.muted(lbl.name);
+        var titleHtml = dot + nameHtml + '  ' + levelHtml;
+        var topParts = [stateLabel];
+        if (lbl.protectedCategory) {
+          topParts.push(lang === 'en' ? 'Protected' : '安全保护');
+        }
+        if (lbl.gmailCategory) {
+          topParts.push(I18n.formatGmailCategoryShort(lbl.gmailCategory, lang));
+        }
+        var topText = topParts.join(' · ');
 
         listSection.addWidget(CardService.newDecoratedText()
+          .setStartIcon(UITheme.labelIcon(lbl))
           .setTopLabel(topText)
           .setText(titleHtml)
-          .setBottomLabel((lbl.description || '').slice(0, 64))
+          .setBottomLabel((lbl.description || '').slice(0, 68))
           .setWrapText(true)
           .setOnClickAction(CardService.newAction()
             .setFunctionName('onOpenLabelDetailAction')
-            .setParameters({ gmailLabelId: lbl.gmailLabelId })));
+            .setParameters({
+              gmailLabelId: lbl.gmailLabelId,
+              filter: filter,
+              page: String(page)
+            })));
       }
     }
 
@@ -103,7 +138,6 @@ var LabelsUI = (function () {
     );
 
     return CardService.newCardBuilder()
-      .setHeader(UITheme.header(t('brandName'), t('labelsSubtitle')))
       .addSection(HomeUI.buildNavSection('labels', lang))
       .addSection(controlSection)
       .addSection(listSection)
@@ -113,21 +147,39 @@ var LabelsUI = (function () {
 
   /**
    * Dedicated secondary card for low-frequency label configuration
-   * (classification mode, recommendations wizard, and creating custom labels).
+   * (classification mode, recommendations wizard, color presets, and creating custom labels).
    */
-  function buildLabelOptionsCard(lang) {
+  function buildLabelOptionsCard(lang, banner) {
     var t = function (k, v) { return I18n.t(k, lang, v); };
     var cfg = ConfigManager.getConfig();
+    var allLabels = cfg.labels || [];
+    var enabledCount = allLabels.filter(function (l) { return l.enabled; }).length;
 
-    var section = CardService.newCardSection()
+    var iconToggle = CardService.newSwitch()
+      .setFieldName('labelIconsEnabled')
+      .setValue('true')
+      .setSelected(cfg.labelIconsEnabled !== false)
+      .setOnChangeAction(CardService.newAction().setFunctionName('onToggleLabelIconsAction'));
+
+    var section = CardService.newCardSection();
+    if (banner && banner.text) {
+      section.addWidget(UITheme.noticeBanner(banner.kind || 'success', banner.text));
+    }
+    section
       .addWidget(CardService.newDecoratedText()
         .setTopLabel(t('labelModeSummary'))
         .setText(UITheme.bold(getModeLabel(cfg.labelMode, lang)))
+        .setBottomLabel(t('labelOptionsStats', { enabled: enabledCount, total: allLabels.length }))
         .setWrapText(true))
+      .addWidget(CardService.newDecoratedText()
+        .setText(UITheme.esc(t('labelIconsToggle')))
+        .setBottomLabel(t('labelIconsToggleHint'))
+        .setWrapText(true)
+        .setSwitchControl(iconToggle))
       .addWidget(CardService.newDivider())
       .addWidget(UITheme.navListItem(
-        t('btnLabelOptions'),
-        lang === 'en' ? 'Switch mode, map existing labels, or add defaults' : '调整分类模式、推荐映射或补充默认标签',
+        t('btnRunModeWizard'),
+        getModeDesc(cfg.labelMode, lang),
         CardService.Icon.STAR,
         'onOpenLabelInitPlanAction',
         { fromOnboarding: 'false' }
@@ -137,15 +189,21 @@ var LabelsUI = (function () {
         lang === 'en' ? 'Create a new Gmail label and enable it for AI' : '创建新 Gmail 标签并加入 AI 语义分类',
         CardService.Icon.BOOKMARK,
         'onOpenAddLabelAction'
+      ))
+      .addWidget(UITheme.navListItem(
+        t('btnApplyDefaultColors'),
+        t('applyDefaultColorsSub'),
+        CardService.Icon.OFFER,
+        'onApplyDefaultColorsAction'
       ));
 
     return CardService.newCardBuilder()
-      .setHeader(UITheme.header(t('labelOptionsTitle'), t('brandName')))
+      .setHeader(UITheme.subHeader(t('labelOptionsTitle')))
       .addSection(section)
       .build();
   }
 
-  function buildLabelDetailCard(gmailLabelId, lang) {
+  function buildLabelDetailCard(gmailLabelId, lang, returnFilter, returnPage) {
     var t = function (k, v) { return I18n.t(k, lang, v); };
     var cfg = ConfigManager.getConfig();
     var target = null;
@@ -156,7 +214,7 @@ var LabelsUI = (function () {
       }
     }
     if (!target) {
-      return buildLabelsCard(lang, 'all', 0);
+      return buildLabelsCard(lang, returnFilter || 'all', returnPage || 0);
     }
 
     var enableSwitch = CardService.newSwitch()
@@ -172,18 +230,69 @@ var LabelsUI = (function () {
       .addItem(t('levelSilentRead'), 'silent_read', target.automationLevel === 'silent_read')
       .addItem(t('levelAutoArchive'), 'auto_archive', target.automationLevel === 'auto_archive');
 
+    var currentColorId = LabelManager.findColorPresetIdByHex(target.colorBg);
+    var colorInput = CardService.newSelectionInput()
+      .setType(CardService.SelectionInputType.DROPDOWN)
+      .setTitle(t('labelColorField'))
+      .setFieldName('colorPresetId');
+    if (currentColorId === 'keep') {
+      colorInput.addItem(t('labelColorKeep'), 'keep', true);
+    }
+    for (var cp = 0; cp < LabelManager.GMAIL_COLOR_PRESETS.length; cp++) {
+      var preset = LabelManager.GMAIL_COLOR_PRESETS[cp];
+      colorInput.addItem(lang === 'en' ? preset.nameEn : preset.nameZh, preset.id, currentColorId === preset.id);
+    }
+
+    var nameParts = LabelManager.extractLabelIconAndBaseName(target.name);
+    var currentIconId = LabelManager.findIconPresetIdByChar(nameParts.icon);
+    var iconInput = CardService.newSelectionInput()
+      .setType(CardService.SelectionInputType.DROPDOWN)
+      .setTitle(t('newLabelIconField'))
+      .setFieldName('iconPresetId');
+    if (currentIconId === 'keep' && nameParts.icon) {
+      iconInput.addItem(t('labelIconKeep', { icon: nameParts.icon }), 'keep', true);
+    }
+    for (var ip = 0; ip < LabelManager.LABEL_ICON_PRESETS.length; ip++) {
+      var ic = LabelManager.LABEL_ICON_PRESETS[ip];
+      iconInput.addItem(lang === 'en' ? ic.nameEn : ic.nameZh, ic.id, currentIconId === ic.id);
+    }
+
+    var gmailCatInput = CardService.newSelectionInput()
+      .setType(CardService.SelectionInputType.DROPDOWN)
+      .setTitle(t('labelGmailCategoryField'))
+      .setFieldName('gmailCategory');
+    for (var gc = 0; gc < ConfigManager.ALLOWED_GMAIL_CATEGORIES.length; gc++) {
+      var catId = ConfigManager.ALLOWED_GMAIL_CATEGORIES[gc];
+      gmailCatInput.addItem(I18n.formatGmailCategoryName(catId, lang), catId, (target.gmailCategory || '') === catId);
+    }
+
     var section = CardService.newCardSection()
       .addWidget(CardService.newDecoratedText()
-        .setTopLabel(t('labelNameReadonly'))
+        .setStartIcon(UITheme.labelIcon(target))
+        .setTopLabel(t('labelCurrentPreview'))
         .setText(UITheme.gmailColorDot(target.colorBg) + UITheme.bold(target.name))
-        .setWrapText(true))
+        .setWrapText(true));
+
+    if (target.protectedCategory) {
+      section.addWidget(UITheme.noticeBanner('warning', t('labelProtectedNotice')));
+    }
+
+    section
       .addWidget(CardService.newDivider())
       .addWidget(CardService.newDecoratedText()
         .setText(UITheme.bold(t('labelEnabled')))
         .setSwitchControl(enableSwitch))
+      .addWidget(iconInput)
+      .addWidget(CardService.newTextInput()
+        .setFieldName('labelName')
+        .setTitle(t('labelNameEditable'))
+        .setValue(nameParts.baseName || target.name))
+      .addWidget(colorInput)
+      .addWidget(gmailCatInput)
       .addWidget(CardService.newTextInput()
         .setFieldName('description')
         .setTitle(t('labelDescField'))
+        .setHint(t('labelDescHint'))
         .setMultiline(true)
         .setValue(target.description || ''))
       .addWidget(CardService.newDivider())
@@ -194,11 +303,15 @@ var LabelsUI = (function () {
         .setText(t('btnSaveLabel'))
         .setOnClickAction(CardService.newAction()
           .setFunctionName('onSaveLabelDetailAction')
-          .setParameters({ gmailLabelId: target.gmailLabelId }))
+          .setParameters({
+            gmailLabelId: target.gmailLabelId,
+            filter: String(returnFilter || 'all'),
+            page: String(returnPage || 0)
+          }))
     );
 
     return CardService.newCardBuilder()
-      .setHeader(UITheme.header(target.name, t('editLabelTitle')))
+      .setHeader(UITheme.subHeader(target.name, t('editLabelTitle')))
       .addSection(section)
       .setFixedFooter(footer)
       .build();
@@ -206,6 +319,9 @@ var LabelsUI = (function () {
 
   function buildAddLabelCard(lang) {
     var t = function (k, v) { return I18n.t(k, lang, v); };
+    var cfg = ConfigManager.getConfig();
+    var suggestedColor = LabelManager.pickDefaultColorPreset({ name: '' }, cfg.labels || []);
+    var defaultColorId = (suggestedColor && suggestedColor.id) || 'blue';
 
     var levelInput = CardService.newSelectionInput()
       .setType(CardService.SelectionInputType.DROPDOWN)
@@ -215,14 +331,46 @@ var LabelsUI = (function () {
       .addItem(t('levelSilentRead'), 'silent_read', false)
       .addItem(t('levelAutoArchive'), 'auto_archive', false);
 
+    var colorInput = CardService.newSelectionInput()
+      .setType(CardService.SelectionInputType.DROPDOWN)
+      .setTitle(t('labelColorField'))
+      .setFieldName('colorPresetId');
+    for (var cp = 0; cp < LabelManager.GMAIL_COLOR_PRESETS.length; cp++) {
+      var preset = LabelManager.GMAIL_COLOR_PRESETS[cp];
+      colorInput.addItem(lang === 'en' ? preset.nameEn : preset.nameZh, preset.id, preset.id === defaultColorId);
+    }
+
+    var defaultIconId = cfg.labelIconsEnabled !== false ? 'bookmark' : 'none';
+    var iconInput = CardService.newSelectionInput()
+      .setType(CardService.SelectionInputType.DROPDOWN)
+      .setTitle(t('newLabelIconField'))
+      .setFieldName('iconPresetId');
+    for (var ip = 0; ip < LabelManager.LABEL_ICON_PRESETS.length; ip++) {
+      var ic = LabelManager.LABEL_ICON_PRESETS[ip];
+      iconInput.addItem(lang === 'en' ? ic.nameEn : ic.nameZh, ic.id, ic.id === defaultIconId);
+    }
+
+    var gmailCatInput = CardService.newSelectionInput()
+      .setType(CardService.SelectionInputType.DROPDOWN)
+      .setTitle(t('labelGmailCategoryField'))
+      .setFieldName('gmailCategory');
+    for (var gc = 0; gc < ConfigManager.ALLOWED_GMAIL_CATEGORIES.length; gc++) {
+      var catId = ConfigManager.ALLOWED_GMAIL_CATEGORIES[gc];
+      gmailCatInput.addItem(I18n.formatGmailCategoryName(catId, lang), catId, catId === '');
+    }
+
     var section = CardService.newCardSection()
+      .addWidget(iconInput)
       .addWidget(CardService.newTextInput()
         .setFieldName('newLabelName')
         .setTitle(t('newLabelNameField')))
       .addWidget(CardService.newTextInput()
         .setFieldName('newLabelDesc')
         .setTitle(t('newLabelDescField'))
+        .setHint(t('labelDescHint'))
         .setMultiline(true))
+      .addWidget(colorInput)
+      .addWidget(gmailCatInput)
       .addWidget(levelInput);
 
     var footer = UITheme.fixedFooter(
@@ -232,18 +380,19 @@ var LabelsUI = (function () {
     );
 
     return CardService.newCardBuilder()
-      .setHeader(UITheme.header(t('newLabelTitle'), t('brandName')))
+      .setHeader(UITheme.subHeader(t('newLabelTitle')))
       .addSection(section)
       .setFixedFooter(footer)
       .build();
   }
 
-  function buildInitPlanCard(lang, modeOverride, namingStyleOverride, fromOnboarding) {
+  function buildInitPlanCard(lang, modeOverride, namingStyleOverride, fromOnboarding, includeIconsOverride) {
     var t = function (k, v) { return I18n.t(k, lang, v); };
     var cfg = ConfigManager.getConfig();
     var mode = modeOverride || cfg.labelMode || 'hybrid';
     var style = namingStyleOverride || cfg.labelNamingStyle || (lang === 'en' ? 'en' : 'zh');
-    var plan = LabelManager.buildInitializationPlan(mode, style, lang);
+    var includeIcons = includeIconsOverride !== undefined ? Boolean(includeIconsOverride) : (cfg.labelIconsEnabled !== false);
+    var plan = LabelManager.buildInitializationPlan(mode, style, lang, includeIcons);
 
     var modeInput = CardService.newSelectionInput()
       .setType(CardService.SelectionInputType.DROPDOWN)
@@ -256,41 +405,62 @@ var LabelsUI = (function () {
         .setFunctionName('onRefreshInitPlanAction')
         .setParameters({ fromOnboarding: fromOnboarding ? 'true' : 'false' }));
 
-    var styleInput = CardService.newSelectionInput()
-      .setType(CardService.SelectionInputType.DROPDOWN)
-      .setTitle(t('namingStyleLabel'))
-      .setFieldName('labelNamingStyle')
-      .addItem(t('namingZh'), 'zh', style === 'zh')
-      .addItem(t('namingEn'), 'en', style === 'en')
-      .addItem(t('namingBilingual'), 'bilingual', style === 'bilingual')
-      .setOnChangeAction(CardService.newAction()
-        .setFunctionName('onRefreshInitPlanAction')
-        .setParameters({ fromOnboarding: fromOnboarding ? 'true' : 'false' }));
-
-    var builder = CardService.newCardBuilder()
-      .setHeader(UITheme.header(
-        fromOnboarding ? t('onboardTitle') : t('labelOptionsTitle'),
-        fromOnboarding ? t('step2Header') : t('brandName')
-      ));
+    var builder = CardService.newCardBuilder();
+    if (!fromOnboarding) {
+      builder.setHeader(UITheme.subHeader(t('labelOptionsTitle')));
+    }
 
     if (fromOnboarding) {
       builder.addSection(CardService.newCardSection()
         .addWidget(UITheme.buildStepIndicator(2, lang)));
     }
 
-    builder.addSection(CardService.newCardSection()
+    var configSection = CardService.newCardSection()
       .setHeader(fromOnboarding ? t('step2Header') : t('labelOptionsTitle'))
       .addWidget(modeInput)
-      .addWidget(styleInput));
+      .addWidget(UITheme.emptyState(getModeDesc(mode, lang)));
+
+    // Only show default label language & icon switch when default labels may be created/mapped
+    if (mode !== 'existing') {
+      var styleInput = CardService.newSelectionInput()
+        .setType(CardService.SelectionInputType.DROPDOWN)
+        .setTitle(t('namingStyleLabel'))
+        .setFieldName('labelNamingStyle')
+        .addItem(t('namingZh'), 'zh', style === 'zh')
+        .addItem(t('namingEn'), 'en', style === 'en')
+        .addItem(t('namingBilingual'), 'bilingual', style === 'bilingual')
+        .setOnChangeAction(CardService.newAction()
+          .setFunctionName('onRefreshInitPlanAction')
+          .setParameters({ fromOnboarding: fromOnboarding ? 'true' : 'false' }));
+      configSection.addWidget(styleInput);
+
+      var iconSwitch = CardService.newSwitch()
+        .setFieldName('labelIconsEnabled')
+        .setValue('true')
+        .setSelected(includeIcons)
+        .setOnChangeAction(CardService.newAction()
+          .setFunctionName('onRefreshInitPlanAction')
+          .setParameters({ fromOnboarding: fromOnboarding ? 'true' : 'false' }));
+      configSection.addWidget(CardService.newDecoratedText()
+        .setText(UITheme.esc(t('labelIconsToggle')))
+        .setBottomLabel(t('labelIconsToggleHint'))
+        .setWrapText(true)
+        .setSwitchControl(iconSwitch));
+    }
+
+    builder.addSection(configSection);
 
     if (plan.mappedExisting.length > 0) {
       var mappedSection = CardService.newCardSection()
         .setHeader(t('planMappedHeader') + ' (' + plan.mappedExisting.length + ')');
       for (var m = 0; m < plan.mappedExisting.length; m++) {
         var mp = plan.mappedExisting[m];
+        var mpPreset = LabelManager.pickDefaultColorPreset(mp, []);
+        var mpDot = mpPreset ? UITheme.gmailColorDot(mpPreset.backgroundColor) : '';
         mappedSection.addWidget(CardService.newDecoratedText()
+          .setStartIcon(UITheme.labelIcon(mp))
           .setTopLabel(mp.name + ' → ' + mp.defaultName)
-          .setText(UITheme.esc(mp.description))
+          .setText(mpDot + UITheme.esc(mp.description))
           .setWrapText(true));
       }
       builder.addSection(mappedSection);
@@ -328,6 +498,7 @@ var LabelsUI = (function () {
         .setParameters({
           mode: mode,
           namingStyle: style,
+          includeIcons: includeIcons ? 'true' : 'false',
           fromOnboarding: fromOnboarding ? 'true' : 'false'
         }));
 

@@ -115,35 +115,63 @@ var AIService = (function () {
     };
   }
 
+  function tryParseJsonObject(str) {
+    if (!str) return null;
+    try {
+      var obj = JSON.parse(str);
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj;
+    } catch (e) {
+      // Try removing harmless trailing commas before } or ]
+      try {
+        var cleaned = String(str).replace(/,\s*([}\]])/g, '$1');
+        var obj2 = JSON.parse(cleaned);
+        if (obj2 && typeof obj2 === 'object' && !Array.isArray(obj2)) return obj2;
+      } catch (e2) {
+        return null;
+      }
+    }
+    return null;
+  }
+
   function extractJsonFromText(rawText) {
     var text = String(rawText || '').trim();
     if (!text) return null;
 
-    try {
-      var direct = JSON.parse(text);
-      if (direct && typeof direct === 'object' && !Array.isArray(direct)) return direct;
-    } catch (e) {
-      // fall through
-    }
+    // Strip reasoning/thinking tags emitted by reasoning models (e.g. DeepSeek R1 / Qwen3 / Gemini)
+    text = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    if (!text) return null;
 
-    var fenceMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-    if (fenceMatch && fenceMatch[1]) {
-      try {
-        var fenced = JSON.parse(fenceMatch[1].trim());
-        if (fenced && typeof fenced === 'object' && !Array.isArray(fenced)) return fenced;
-      } catch (e2) {
-        // fall through
+    var direct = tryParseJsonObject(text);
+    if (direct) return direct;
+
+    var fenceMatches = text.match(/```(?:json)?\s*([\s\S]*?)```/gi);
+    if (fenceMatches && fenceMatches.length > 0) {
+      for (var f = fenceMatches.length - 1; f >= 0; f--) {
+        var inner = fenceMatches[f].replace(/^```(?:json)?\s*/i, '').replace(/```$/, '').trim();
+        var fenced = tryParseJsonObject(inner);
+        if (fenced) return fenced;
       }
     }
 
-    var firstBrace = text.indexOf('{');
+    // Try extracting balanced JSON objects from the end first (in case prose preceded the JSON)
     var lastBrace = text.lastIndexOf('}');
-    if (firstBrace !== -1 && lastBrace > firstBrace) {
-      try {
-        var sliced = JSON.parse(text.slice(firstBrace, lastBrace + 1));
-        if (sliced && typeof sliced === 'object' && !Array.isArray(sliced)) return sliced;
-      } catch (e3) {
-        return null;
+    if (lastBrace !== -1) {
+      var searchFrom = lastBrace;
+      for (var attempts = 0; attempts < 8; attempts++) {
+        var openIdx = text.lastIndexOf('{', searchFrom);
+        if (openIdx === -1) break;
+        var candidate = tryParseJsonObject(text.slice(openIdx, lastBrace + 1));
+        if (candidate) {
+          if (Array.isArray(candidate.label_ids) || attempts === 7) return candidate;
+          var outerFirst = text.indexOf('{');
+          if (outerFirst !== -1 && outerFirst < openIdx) {
+            var outerObj = tryParseJsonObject(text.slice(outerFirst, lastBrace + 1));
+            if (outerObj) return outerObj;
+          }
+          return candidate;
+        }
+        searchFrom = openIdx - 1;
+        if (searchFrom < 0) break;
       }
     }
     return null;
@@ -199,7 +227,7 @@ var AIService = (function () {
       model: model,
       messages: messages,
       temperature: typeof endpointConfig.temperature === 'number' ? endpointConfig.temperature : 0.1,
-      max_tokens: opts.maxTokens || endpointConfig.maxTokens || 300,
+      max_tokens: opts.maxTokens || Math.max(endpointConfig.maxTokens || 2048, 2048),
       stream: false
     };
 
@@ -263,14 +291,26 @@ var AIService = (function () {
     }
 
     var content = '';
-    if (parsed && Array.isArray(parsed.choices) && parsed.choices.length > 0 && parsed.choices[0].message) {
-      content = String(parsed.choices[0].message.content || '');
+    var finishReason = '';
+    if (parsed && Array.isArray(parsed.choices) && parsed.choices.length > 0) {
+      finishReason = String(parsed.choices[0].finish_reason || '');
+      if (parsed.choices[0].message) {
+        var rawMsgContent = parsed.choices[0].message.content;
+        if (Array.isArray(rawMsgContent)) {
+          content = rawMsgContent.map(function (part) {
+            return typeof part === 'string' ? part : (part && part.text ? String(part.text) : '');
+          }).join('\n');
+        } else {
+          content = String(rawMsgContent || '');
+        }
+      }
     }
 
     return {
       ok: true,
       statusCode: statusCode,
       content: content,
+      finishReason: finishReason,
       usage: parseUsage(parsed),
       usedJsonMode: useJsonMode,
       model: parsed.model || model,
@@ -341,12 +381,14 @@ var AIService = (function () {
     ];
 
     var result = executeSingleRequest(targetApi, key, testMessages, {
-      maxTokens: 32,
+      maxTokens: 256,
       isBackup: isBackup,
       skipHostBindingCheck: hasExplicitKey
     });
     if (!result.ok) {
-      ConfigManager.recordApiHealth(false, result.error ? result.error.code : 'api_error');
+      if (!isBackup) {
+        ConfigManager.recordApiHealth(false, result.error ? result.error.code : 'api_error');
+      }
       return {
         ok: false,
         code: result.error.code,
@@ -356,7 +398,9 @@ var AIService = (function () {
       };
     }
 
-    ConfigManager.recordApiHealth(true, '');
+    if (!isBackup) {
+      ConfigManager.recordApiHealth(true, '');
+    }
     return {
       ok: true,
       model: result.model,

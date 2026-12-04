@@ -1,31 +1,96 @@
 /**
- * AI LabelKit - SettingsUI.gs (UI/UX 2.0)
- * - Clean Basic Settings card (Base URL, masked API Key with host-binding warning,
- *   Model ID, Fetch Models, Test Connection, Check Frequency, Language, Save)
- * - Dedicated secondary cards for all 7 Advanced Tools:
- *   1. Historical Email Organizer
- *   2. Token Usage & Budget
- *   3. Privacy & Safety
- *   4. Activity Logs
- *   5. Backup API
- *   6. Import / Export Config
- *   7. Reset & Clear Plugin Data (with explicit danger confirmation)
+ * AI LabelKit - SettingsUI.gs (UI/UX 2.1)
+ * - Clean Basic Settings card split into API Connection & Schedule/Preferences
+ *   (preserves unsaved form drafts on Test Connection / Fetch Models / Model Pick)
+ * - Live dynamic status subtitles on all 7 Advanced Tool secondary cards:
+ *   1. Historical Email Organizer (visual progress bar + context-aware footer)
+ *   2. Token Usage & Budget (budget & runtime progress meters)
+ *   3. Privacy & Safety (grouped into 3 clear sections with hints)
+ *   4. Activity Logs (filterable + safe Refresh primary / Clear secondary footer)
+ *   5. Backup API (status badge, host-binding check, Test Backup button)
+ *   6. Import / Export Config (clean 2-section flow with inline feedback banner)
+ *   7. Reset & Clear Plugin Data (explicit danger confirmation)
  */
 
 var SettingsUI = (function () {
-  function buildSettingsCard(lang, banner) {
+  function buildLiveToolSubtitles(cfg, lang) {
+    var t = function (k, v) { return I18n.t(k, lang, v); };
+    var batch = StateManager.getBatchState();
+    var today = UsageManager.getTodayStats();
+    var recentLogs = AppLogger.getRecentLogs(50);
+    var errCount = 0;
+    for (var i = 0; i < recentLogs.length; i++) {
+      if (recentLogs[i].level === 'ERROR' || recentLogs[i].level === 'WARN') errCount++;
+    }
+    var triggerCount = Scheduler.getActiveTriggerCount();
+
+    var batchSub = (batch.status === 'running' || batch.status === 'paused')
+      ? UITheme.formatBatchStatus(batch.status, lang).label + ' ' + batch.processed + '/' + batch.maxCount
+      : t('toolBatchSub');
+
+    var todayTok = UITheme.formatNumber((today.totalTokens || 0) + (today.estimatedTokens || 0));
+    var usageSub = cfg.dailyTokenBudget > 0
+      ? (lang === 'en'
+        ? 'Today ' + todayTok + ' / ' + UITheme.formatNumber(cfg.dailyTokenBudget) + ' tokens'
+        : '今日 ' + todayTok + ' / ' + UITheme.formatNumber(cfg.dailyTokenBudget) + ' tokens')
+      : (lang === 'en'
+        ? 'Today ' + todayTok + ' tokens · Unlimited budget'
+        : '今日 ' + todayTok + ' tokens · 预算不限');
+
+    var privacyFlags = [];
+    if (cfg.dryRun) privacyFlags.push(lang === 'en' ? 'Dry-Run ON' : '试运行已开');
+    if (cfg.onlyPrimaryCategory) privacyFlags.push(lang === 'en' ? 'Primary Only' : '仅主要邮件');
+    if (cfg.sensitiveEmailExclusion) privacyFlags.push(lang === 'en' ? 'OTP Local' : '敏感本地保护');
+    if (cfg.skipAlreadyLabeled) privacyFlags.push(lang === 'en' ? 'Native First' : '原生优先');
+    var privacySub = privacyFlags.length > 0 ? privacyFlags.join(' · ') : t('toolPrivacySub');
+
+    var logsSub = recentLogs.length > 0
+      ? (lang === 'en'
+        ? recentLogs.length + ' entries · ' + errCount + ' warn/err'
+        : '近 ' + recentLogs.length + ' 条记录 · ' + errCount + ' 条警告/错误')
+      : t('toolLogsSub');
+
+    var backupSub = (cfg.backupApi && cfg.backupApi.enabled && cfg.backupApi.authorizedByUser)
+      ? (lang === 'en' ? 'Active: ' + (cfg.backupApi.model || cfg.backupApi.baseUrl) : '已启用：' + (cfg.backupApi.model || cfg.backupApi.baseUrl))
+      : t('toolBackupSub');
+
+    var resetSub = lang === 'en'
+      ? triggerCount + ' active trigger(s) · Stop, clear keys or wipe data'
+      : '当前 ' + triggerCount + ' 个后台触发器 · 停止、清密钥或重置';
+
+    return {
+      batch: batchSub,
+      usage: usageSub,
+      privacy: privacySub,
+      logs: logsSub,
+      backup: backupSub,
+      reset: resetSub
+    };
+  }
+
+  function buildSettingsCard(lang, banner, draft) {
     var t = function (k, v) { return I18n.t(k, lang, v); };
     var cfg = ConfigManager.getConfig();
     var secrets = Security.getSecretStatus();
-    var binding = Security.checkKeyHostBinding(cfg.api.baseUrl, false);
     var cachedModels = StateManager.getCachedModels();
+
+    // Preserve unsaved form edits (e.g. after Test Connection, Fetch Models, or Quick-Pick Model)
+    var effectiveProvider = (draft && draft.provider) ? draft.provider : cfg.api.provider;
+    var effectiveBaseUrl = (draft && draft.baseUrl !== undefined) ? draft.baseUrl : (cfg.api.baseUrl || '');
+    var effectiveModel = (draft && draft.model !== undefined) ? draft.model : (cfg.api.model || '');
+    var effectiveInterval = (draft && draft.checkIntervalHours)
+      ? (parseInt(draft.checkIntervalHours, 10) || cfg.checkIntervalHours)
+      : cfg.checkIntervalHours;
+    var effectiveLang = (draft && draft.language) ? draft.language : cfg.language;
+
+    var binding = Security.checkKeyHostBinding(effectiveBaseUrl, false);
 
     var langInput = CardService.newSelectionInput()
       .setType(CardService.SelectionInputType.DROPDOWN)
       .setTitle(t('languageField'))
       .setFieldName('language')
-      .addItem('简体中文', 'zh-CN', cfg.language === 'zh-CN')
-      .addItem('English', 'en', cfg.language === 'en');
+      .addItem('简体中文', 'zh-CN', effectiveLang === 'zh-CN')
+      .addItem('English', 'en', effectiveLang === 'en');
 
     var providerInput = CardService.newSelectionInput()
       .setType(CardService.SelectionInputType.DROPDOWN)
@@ -34,7 +99,7 @@ var SettingsUI = (function () {
       .setOnChangeAction(CardService.newAction().setFunctionName('onSettingsProviderChange'));
     for (var i = 0; i < ConfigManager.PROVIDER_PRESETS.length; i++) {
       var p = ConfigManager.PROVIDER_PRESETS[i];
-      providerInput.addItem(p.name, p.id, cfg.api.provider === p.id);
+      providerInput.addItem(p.name, p.id, effectiveProvider === p.id);
     }
 
     var intervalInput = CardService.newSelectionInput()
@@ -43,7 +108,7 @@ var SettingsUI = (function () {
       .setFieldName('checkIntervalHours');
     for (var h = 0; h < ConfigManager.ALLOWED_INTERVAL_HOURS.length; h++) {
       var hrs = ConfigManager.ALLOWED_INTERVAL_HOURS[h];
-      intervalInput.addItem(t('everyNHours', { n: hrs }), String(hrs), cfg.checkIntervalHours === hrs);
+      intervalInput.addItem(t('everyNHours', { n: hrs }), String(hrs), effectiveInterval === hrs);
     }
 
     var basicSection = CardService.newCardSection().setHeader(t('settingsSubtitle'));
@@ -71,7 +136,7 @@ var SettingsUI = (function () {
       .addWidget(CardService.newTextInput()
         .setFieldName('baseUrl')
         .setTitle(t('baseUrlField'))
-        .setValue(cfg.api.baseUrl || ''))
+        .setValue(effectiveBaseUrl))
       .addWidget(CardService.newDecoratedText()
         .setStartIcon(UITheme.icon(CardService.Icon.MEMBERSHIP))
         .setTopLabel('API Key')
@@ -84,38 +149,42 @@ var SettingsUI = (function () {
       .addWidget(CardService.newTextInput()
         .setFieldName('model')
         .setTitle(t('modelField'))
-        .setValue(cfg.api.model || ''));
+        .setValue(effectiveModel));
 
     if (cachedModels.length > 0) {
       var modelPicker = CardService.newSelectionInput()
         .setType(CardService.SelectionInputType.DROPDOWN)
         .setTitle(t('cachedModelsField'))
         .setFieldName('pickedModel')
-        .addItem('--', '', true);
+        .setOnChangeAction(CardService.newAction().setFunctionName('onSettingsModelPickAction'))
+        .addItem('--', '', !effectiveModel || cachedModels.indexOf(effectiveModel) === -1);
       for (var m = 0; m < Math.min(cachedModels.length, 30); m++) {
-        modelPicker.addItem(cachedModels[m], cachedModels[m], false);
+        modelPicker.addItem(cachedModels[m], cachedModels[m], cachedModels[m] === effectiveModel);
       }
       basicSection.addWidget(modelPicker);
     }
 
-    basicSection
-      .addWidget(CardService.newTextButton()
+    basicSection.addWidget(CardService.newButtonSet()
+      .addButton(CardService.newTextButton()
         .setText(t('btnFetchModels'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onFetchModelsAction')))
-      .addWidget(CardService.newDivider())
+        .setOnClickAction(CardService.newAction().setFunctionName('onFetchModelsAction'))));
+
+    var prefsSection = CardService.newCardSection()
+      .setHeader(t('settingsPrefsHeader'))
       .addWidget(intervalInput)
       .addWidget(langInput);
 
-    // Advanced Tools directory (clean secondary cards, zero inline form bloat)
+    // Advanced Tools directory with live status subtitles
+    var subs = buildLiveToolSubtitles(cfg, lang);
     var toolsSection = CardService.newCardSection()
       .setHeader(t('advancedToolsHeader'))
-      .addWidget(UITheme.navListItem(t('toolBatchTitle'), t('toolBatchSub'), CardService.Icon.EMAIL, 'onOpenBatchAction'))
-      .addWidget(UITheme.navListItem(t('toolUsageTitle'), t('toolUsageSub'), CardService.Icon.DOLLAR, 'onOpenUsageBudgetAction'))
-      .addWidget(UITheme.navListItem(t('toolPrivacyTitle'), t('toolPrivacySub'), CardService.Icon.STAR, 'onOpenPrivacySecurityAction'))
-      .addWidget(UITheme.navListItem(t('toolLogsTitle'), t('toolLogsSub'), CardService.Icon.DESCRIPTION, 'onOpenLogsAction'))
-      .addWidget(UITheme.navListItem(t('toolBackupTitle'), t('toolBackupSub'), CardService.Icon.MEMBERSHIP, 'onOpenBackupApiAction'))
+      .addWidget(UITheme.navListItem(t('toolBatchTitle'), subs.batch, CardService.Icon.EMAIL, 'onOpenBatchAction'))
+      .addWidget(UITheme.navListItem(t('toolUsageTitle'), subs.usage, CardService.Icon.DOLLAR, 'onOpenUsageBudgetAction'))
+      .addWidget(UITheme.navListItem(t('toolPrivacyTitle'), subs.privacy, CardService.Icon.STAR, 'onOpenPrivacySecurityAction'))
+      .addWidget(UITheme.navListItem(t('toolLogsTitle'), subs.logs, CardService.Icon.DESCRIPTION, 'onOpenLogsAction'))
+      .addWidget(UITheme.navListItem(t('toolBackupTitle'), subs.backup, CardService.Icon.MEMBERSHIP, 'onOpenBackupApiAction'))
       .addWidget(UITheme.navListItem(t('toolImportExportTitle'), t('toolImportExportSub'), CardService.Icon.BOOKMARK, 'onOpenImportExportAction'))
-      .addWidget(UITheme.navListItem(t('toolResetTitle'), t('toolResetSub'), CardService.Icon.CLOCK, 'onOpenResetDataAction'));
+      .addWidget(UITheme.navListItem(t('toolResetTitle'), subs.reset, CardService.Icon.CLOCK, 'onOpenResetDataAction'));
 
     var footer = UITheme.fixedFooter(
       CardService.newTextButton()
@@ -127,9 +196,9 @@ var SettingsUI = (function () {
     );
 
     return CardService.newCardBuilder()
-      .setHeader(UITheme.header(t('brandName'), t('settingsSubtitle')))
       .addSection(HomeUI.buildNavSection('settings', lang))
       .addSection(basicSection)
+      .addSection(prefsSection)
       .addSection(toolsSection)
       .setFixedFooter(footer)
       .build();
@@ -139,7 +208,10 @@ var SettingsUI = (function () {
 
   function buildBatchCard(lang) {
     var t = function (k, v) { return I18n.t(k, lang, v); };
+    var cfg = ConfigManager.getConfig();
     var state = StateManager.getBatchState();
+    var batchMeta = UITheme.formatBatchStatus(state.status, lang);
+    var ratio = (state.maxCount > 0) ? (state.processed / state.maxCount) : 0;
 
     var rangeInput = CardService.newSelectionInput()
       .setType(CardService.SelectionInputType.DROPDOWN)
@@ -149,31 +221,14 @@ var SettingsUI = (function () {
       .addItem(t('batchRange30d'), '30d', state.timeRange === '30d')
       .addItem(t('batchRange90d'), '90d', state.timeRange === '90d');
 
-    var formSection = CardService.newCardSection()
-      .addWidget(UITheme.emptyState(t('batchNote')))
-      .addWidget(rangeInput)
-      .addWidget(CardService.newTextInput()
-        .setFieldName('labelFilter')
-        .setTitle(t('batchLabelField'))
-        .setValue(state.labelFilter || ''))
-      .addWidget(CardService.newTextInput()
-        .setFieldName('customQuery')
-        .setTitle(t('batchQueryField'))
-        .setValue(state.query ? '' : 'in:inbox'))
-      .addWidget(CardService.newTextInput()
-        .setFieldName('maxCount')
-        .setTitle(t('batchMaxCountField'))
-        .setValue(String(state.maxCount || 30)))
-      .addWidget(UITheme.toggleRow(t('batchDryRunField'), 'batchDryRun', state.dryRun !== false));
-
-    var statusLevel = state.status === 'completed' ? 'success'
-      : (state.status === 'running' ? 'primary' : 'muted');
-
-    var progressLine = UITheme.statusBadge(statusLevel, state.status.toUpperCase()) + '<br>' +
+    var progressLine = UITheme.statusBadge(batchMeta.level, batchMeta.label) +
+      (state.dryRun ? '  ' + UITheme.colorText('[' + t('statusDryRunTag') + ']', UITheme.COLORS.WARNING, false) : '') +
+      '<br>' + UITheme.progressBar(ratio, 10) +
+      '<br>' +
       (lang === 'en'
-        ? 'Progress ' + UITheme.bold(state.processed + '/' + state.maxCount) +
+        ? UITheme.bold(state.processed + '/' + state.maxCount) +
           ' · AI ' + state.classified + ' · Skip ' + state.skipped + ' · Err ' + state.errors
-        : '进度 ' + UITheme.bold(state.processed + '/' + state.maxCount) +
+        : '已处理 ' + UITheme.bold(state.processed + '/' + state.maxCount) +
           ' · 分类 ' + state.classified + ' · 跳过 ' + state.skipped + ' · 错误 ' + state.errors);
 
     var statusSection = CardService.newCardSection()
@@ -183,33 +238,29 @@ var SettingsUI = (function () {
         .setBottomLabel(state.lastMessage || '')
         .setWrapText(true));
 
+    if (state.status === 'running' && state.autoContinueInBackground !== false) {
+      statusSection.addWidget(UITheme.noticeBanner(
+        cfg.enabled ? 'info' : 'warning',
+        cfg.enabled ? t('batchAutoContinueActiveNote') : t('batchAutoContinueNeedEnableNote')
+      ));
+    }
+
+    if (state.query && state.status !== 'idle') {
+      statusSection.addWidget(CardService.newDecoratedText()
+        .setTopLabel(t('batchActiveQueryLabel'))
+        .setText(UITheme.muted(state.query))
+        .setWrapText(true));
+    }
+
     var controls = CardService.newButtonSet();
     var hasControls = false;
-    if (state.status === 'running') {
-      hasControls = true;
-      controls.addButton(CardService.newTextButton()
-        .setText(t('btnBatchNext'))
-        .setTextButtonStyle(CardService.TextButtonStyle.FILLED)
-        .setBackgroundColor(UITheme.COLORS.PRIMARY)
-        .setOnClickAction(CardService.newAction().setFunctionName('onBatchNextStepAction')));
-      controls.addButton(CardService.newTextButton()
-        .setText(t('btnBatchPause'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onBatchPauseAction')));
-    } else if (state.status === 'paused') {
-      hasControls = true;
-      controls.addButton(CardService.newTextButton()
-        .setText(t('btnBatchResume'))
-        .setTextButtonStyle(CardService.TextButtonStyle.FILLED)
-        .setBackgroundColor(UITheme.COLORS.PRIMARY)
-        .setOnClickAction(CardService.newAction().setFunctionName('onBatchResumeAction')));
-    }
     if (state.failedIds && state.failedIds.length > 0) {
       hasControls = true;
       controls.addButton(CardService.newTextButton()
-        .setText(t('btnBatchRetry'))
+        .setText(t('btnBatchRetry') + ' (' + state.failedIds.length + ')')
         .setOnClickAction(CardService.newAction().setFunctionName('onBatchRetryAction')));
     }
-    if (state.status !== 'idle') {
+    if (state.status !== 'idle' && state.status !== 'paused') {
       hasControls = true;
       controls.addButton(CardService.newTextButton()
         .setText(t('btnBatchReset'))
@@ -219,41 +270,117 @@ var SettingsUI = (function () {
       statusSection.addWidget(controls);
     }
 
-    var footer = UITheme.fixedFooter(
-      CardService.newTextButton()
-        .setText(t('btnBatchStart'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onStartBatchAction'))
-    );
+    var formSection = CardService.newCardSection()
+      .setHeader(lang === 'en' ? 'Batch Scope' : '整理范围')
+      .addWidget(UITheme.emptyState(t('batchNote')))
+      .addWidget(rangeInput)
+      .addWidget(CardService.newTextInput()
+        .setFieldName('labelFilter')
+        .setTitle(t('batchLabelField'))
+        .setValue(state.labelFilter || ''))
+      .addWidget(CardService.newTextInput()
+        .setFieldName('customQuery')
+        .setTitle(t('batchQueryField'))
+        .setValue(state.status === 'idle' ? 'in:inbox' : ''))
+      .addWidget(CardService.newTextInput()
+        .setFieldName('maxCount')
+        .setTitle(t('batchMaxCountField'))
+        .setValue(String(state.maxCount || 30)))
+      .addWidget(UITheme.toggleRow(t('batchDryRunField'), 'batchDryRun', state.dryRun !== false))
+      .addWidget(UITheme.toggleRow(t('batchAutoContinueField'), 'batchAutoContinue', state.autoContinueInBackground !== false, t('batchAutoContinueHint')));
 
-    return CardService.newCardBuilder()
-      .setHeader(UITheme.header(t('toolBatchTitle'), t('brandName')))
-      .addSection(formSection)
-      .addSection(statusSection)
-      .setFixedFooter(footer)
-      .build();
+    // Context-aware fixed footer: one-click stepping when a batch is running or paused
+    var footer;
+    if (state.status === 'running') {
+      footer = UITheme.fixedFooter(
+        CardService.newTextButton()
+          .setText(t('btnBatchNext'))
+          .setOnClickAction(CardService.newAction().setFunctionName('onBatchNextStepAction')),
+        CardService.newTextButton()
+          .setText(t('btnBatchPause'))
+          .setOnClickAction(CardService.newAction().setFunctionName('onBatchPauseAction'))
+      );
+    } else if (state.status === 'paused') {
+      footer = UITheme.fixedFooter(
+        CardService.newTextButton()
+          .setText(t('btnBatchResume'))
+          .setOnClickAction(CardService.newAction().setFunctionName('onBatchResumeAction')),
+        CardService.newTextButton()
+          .setText(t('btnBatchReset'))
+          .setOnClickAction(CardService.newAction().setFunctionName('onBatchResetAction'))
+      );
+    } else {
+      footer = UITheme.fixedFooter(
+        CardService.newTextButton()
+          .setText(t('btnBatchStart'))
+          .setOnClickAction(CardService.newAction().setFunctionName('onStartBatchAction'))
+      );
+    }
+
+    var builder = CardService.newCardBuilder()
+      .setHeader(UITheme.subHeader(t('toolBatchTitle')));
+
+    // Show progress first when a job is active, otherwise scope form first
+    if (state.status === 'running' || state.status === 'paused') {
+      builder.addSection(statusSection).addSection(formSection);
+    } else {
+      builder.addSection(formSection).addSection(statusSection);
+    }
+
+    return builder.setFixedFooter(footer).build();
   }
 
   // --- Secondary Card 2: Token Usage & Budget ---
 
-  function buildUsageBudgetCard(lang) {
+  function buildUsageBudgetCard(lang, banner) {
     var t = function (k, v) { return I18n.t(k, lang, v); };
     var cfg = ConfigManager.getConfig();
     var today = UsageManager.getTodayStats();
     var total = UsageManager.getCumulativeStats();
 
-    var overviewSection = CardService.newCardSection()
+    var overviewSection = CardService.newCardSection();
+    if (banner && banner.text) {
+      overviewSection.addWidget(UITheme.noticeBanner(banner.kind || 'success', banner.text));
+    }
+
+    overviewSection
       .addWidget(CardService.newDecoratedText()
         .setStartIcon(UITheme.icon(CardService.Icon.DOLLAR))
         .setTopLabel(t('todayTokenLabel'))
-        .setText(UITheme.bold(String(today.totalTokens || 0)) + ' ' + UITheme.muted('(' + (lang === 'en' ? 'calls: ' : '调用：') + (today.apiCalls || 0) + ')'))
-        .setBottomLabel(today.hasUnknownUsage ? t('tokensUnknown') : (lang === 'en' ? 'In ' + today.promptTokens + ' / Out ' + today.completionTokens : '输入 ' + today.promptTokens + ' / 输出 ' + today.completionTokens))
+        .setText(UITheme.bold(UITheme.formatNumber(today.totalTokens || 0)) + ' ' +
+          UITheme.muted('(' + (lang === 'en' ? 'calls: ' : '调用：') + UITheme.formatNumber(today.apiCalls || 0) + ')'))
+        .setBottomLabel(today.hasUnknownUsage
+          ? t('tokensUnknown')
+          : (lang === 'en'
+            ? 'In ' + UITheme.formatNumber(today.promptTokens) + ' / Out ' + UITheme.formatNumber(today.completionTokens)
+            : '输入 ' + UITheme.formatNumber(today.promptTokens) + ' / 输出 ' + UITheme.formatNumber(today.completionTokens)))
+        .setWrapText(true));
+
+    if (cfg.dailyTokenBudget > 0) {
+      var usedTok = (today.totalTokens || 0) + (today.estimatedTokens || 0);
+      var budgetRatio = usedTok / cfg.dailyTokenBudget;
+      overviewSection.addWidget(CardService.newDecoratedText()
+        .setTopLabel(t('usageBudgetStatusLabel'))
+        .setText(UITheme.progressBar(budgetRatio, 10))
+        .setBottomLabel(UITheme.formatNumber(usedTok) + ' / ' + UITheme.formatNumber(cfg.dailyTokenBudget) + ' tokens')
+        .setWrapText(true));
+    }
+
+    overviewSection
+      .addWidget(CardService.newDecoratedText()
+        .setStartIcon(UITheme.icon(CardService.Icon.CLOCK))
+        .setTopLabel(t('usageRuntimeLabel'))
+        .setText(UITheme.progressBar(today.runtimeRatio || 0, 10))
+        .setBottomLabel((today.runtimeSeconds || 0) + 's / ' + (today.runtimeLimitSeconds || 4500) + 's')
         .setWrapText(true))
       .addWidget(CardService.newDecoratedText()
         .setTopLabel(lang === 'en' ? 'Cumulative (' + (total.daysTracked || 0) + 'd)' : '累计统计（近 ' + (total.daysTracked || 0) + ' 天）')
-        .setText(UITheme.bold(String(total.totalTokens || 0)) + ' tokens · ' + (total.apiCalls || 0) + (lang === 'en' ? ' calls' : ' 次调用'))
+        .setText(UITheme.bold(UITheme.formatNumber(total.totalTokens || 0)) + ' tokens · ' +
+          UITheme.formatNumber(total.apiCalls || 0) + (lang === 'en' ? ' calls' : ' 次调用'))
         .setWrapText(true));
 
     var budgetSection = CardService.newCardSection()
+      .setHeader(lang === 'en' ? 'Limits & Tuning' : '预算与限制')
       .addWidget(CardService.newTextInput()
         .setFieldName('dailyTokenBudget')
         .setTitle(t('usageDailyBudgetField'))
@@ -274,7 +401,7 @@ var SettingsUI = (function () {
     );
 
     return CardService.newCardBuilder()
-      .setHeader(UITheme.header(t('toolUsageTitle'), t('brandName')))
+      .setHeader(UITheme.subHeader(t('toolUsageTitle')))
       .addSection(overviewSection)
       .addSection(budgetSection)
       .setFixedFooter(footer)
@@ -283,23 +410,49 @@ var SettingsUI = (function () {
 
   // --- Secondary Card 3: Privacy & Safety ---
 
-  function buildPrivacySecurityCard(lang) {
+  function buildPrivacySecurityCard(lang, banner) {
     var t = function (k, v) { return I18n.t(k, lang, v); };
     var cfg = ConfigManager.getConfig();
 
-    var sec1 = CardService.newCardSection()
+    var guardSection = CardService.newCardSection()
+      .setHeader(t('privacySectionGuard'));
+    if (banner && banner.text) {
+      guardSection.addWidget(UITheme.noticeBanner(banner.kind || 'success', banner.text));
+    }
+    guardSection
       .addWidget(UITheme.toggleRow(t('privacyConsentToggle'), 'aiDataConsent', Boolean(cfg.aiDataConsent && cfg.aiDataConsent.accepted)))
-      .addWidget(UITheme.toggleRow(t('privacyDryRunToggle'), 'dryRun', cfg.dryRun))
-      .addWidget(UITheme.toggleRow(t('privacySensitiveToggle'), 'sensitiveEmailExclusion', cfg.sensitiveEmailExclusion))
+      .addWidget(UITheme.toggleRow(t('privacyDryRunToggle'), 'dryRun', cfg.dryRun, t('privacyDryRunHint')))
+      .addWidget(UITheme.toggleRow(t('privacySensitiveToggle'), 'sensitiveEmailExclusion', cfg.sensitiveEmailExclusion));
+
+    var activeTabs = Array.isArray(cfg.enabledGmailCategoryTabs)
+      ? cfg.enabledGmailCategoryTabs
+      : ConfigManager.DEFAULT_ENABLED_GMAIL_TABS;
+    var tabsInput = CardService.newSelectionInput()
+      .setType(CardService.SelectionInputType.CHECK_BOX)
+      .setTitle(t('gmailEnabledTabsTitle'))
+      .setFieldName('enabledGmailCategoryTabs')
+      .addItem(t('gmailTabOptPromotions'), 'CATEGORY_PROMOTIONS', activeTabs.indexOf('CATEGORY_PROMOTIONS') !== -1)
+      .addItem(t('gmailTabOptSocial'), 'CATEGORY_SOCIAL', activeTabs.indexOf('CATEGORY_SOCIAL') !== -1)
+      .addItem(t('gmailTabOptUpdates'), 'CATEGORY_UPDATES', activeTabs.indexOf('CATEGORY_UPDATES') !== -1)
+      .addItem(t('gmailTabOptForums'), 'CATEGORY_FORUMS', activeTabs.indexOf('CATEGORY_FORUMS') !== -1);
+
+    var rulesSection = CardService.newCardSection()
+      .setHeader(t('privacySectionRules'))
+      .addWidget(UITheme.toggleRow(t('privacyOnlyPrimaryToggle'), 'onlyPrimaryCategory', cfg.onlyPrimaryCategory, t('privacyOnlyPrimaryHint')))
+      .addWidget(UITheme.toggleRow(t('privacyGmailCatFallbackToggle'), 'gmailCategoryFallbackEnabled', cfg.gmailCategoryFallbackEnabled !== false, t('privacyGmailCatFallbackHint')))
+      .addWidget(tabsInput)
+      .addWidget(UITheme.emptyState(t('gmailEnabledTabsNote')))
       .addWidget(CardService.newDivider())
-      .addWidget(UITheme.toggleRow(t('privacySkipLabeledToggle'), 'skipAlreadyLabeled', cfg.skipAlreadyLabeled))
+      .addWidget(UITheme.toggleRow(t('privacySkipLabeledToggle'), 'skipAlreadyLabeled', cfg.skipAlreadyLabeled, t('privacySkipLabeledHint')))
       .addWidget(UITheme.toggleRow(t('privacySkipArchivedToggle'), 'skipArchived', cfg.skipArchived))
       .addWidget(UITheme.toggleRow(t('privacySkipReadToggle'), 'skipRead', cfg.skipRead))
       .addWidget(UITheme.toggleRow(t('privacyMultiLabelToggle'), 'allowMultiLabel', cfg.allowMultiLabel))
-      .addWidget(UITheme.toggleRow(t('privacyJsonModeToggle'), 'useJsonMode', cfg.api.useJsonMode))
       .addWidget(UITheme.toggleRow(t('privacyNeedsReviewToggle'), 'addNeedsReviewLabel', cfg.addNeedsReviewLabel))
       .addWidget(UITheme.toggleRow(t('privacyShortReplyToggle'), 'shortReplyContextEnabled', cfg.shortReplyContextEnabled))
-      .addWidget(CardService.newDivider())
+      .addWidget(UITheme.toggleRow(t('privacyJsonModeToggle'), 'useJsonMode', cfg.api.useJsonMode));
+
+    var customSection = CardService.newCardSection()
+      .setHeader(t('privacySectionCustom'))
       .addWidget(CardService.newTextInput()
         .setFieldName('excludedSenders')
         .setTitle(t('privacyExcludedSenders'))
@@ -317,21 +470,48 @@ var SettingsUI = (function () {
     );
 
     return CardService.newCardBuilder()
-      .setHeader(UITheme.header(t('toolPrivacyTitle'), t('brandName')))
-      .addSection(sec1)
+      .setHeader(UITheme.subHeader(t('toolPrivacyTitle')))
+      .addSection(guardSection)
+      .addSection(rulesSection)
+      .addSection(customSection)
       .setFixedFooter(footer)
       .build();
   }
 
   // --- Secondary Card 4: Activity Logs ---
 
-  function buildLogsCard(lang) {
+  function buildLogsCard(lang, logFilter, banner) {
     var t = function (k, v) { return I18n.t(k, lang, v); };
-    var logs = AppLogger.getRecentLogs(25);
+    var filter = logFilter || 'all';
+    var allLogs = AppLogger.getRecentLogs(60);
+
+    var logs = allLogs.filter(function (entry) {
+      if (filter === 'errors') return entry.level === 'ERROR' || entry.level === 'WARN' || Boolean(entry.error);
+      if (filter === 'classified') return Array.isArray(entry.labelNames) && entry.labelNames.length > 0;
+      if (filter === 'skipped') return Boolean(entry.skipReason);
+      return true;
+    }).slice(0, 25);
+
+    var filterInput = CardService.newSelectionInput()
+      .setType(CardService.SelectionInputType.DROPDOWN)
+      .setTitle(t('logsFilterLabel'))
+      .setFieldName('logFilter')
+      .addItem(t('logsFilterAll'), 'all', filter === 'all')
+      .addItem(t('logsFilterErrors'), 'errors', filter === 'errors')
+      .addItem(t('logsFilterClassified'), 'classified', filter === 'classified')
+      .addItem(t('logsFilterSkipped'), 'skipped', filter === 'skipped')
+      .setOnChangeAction(CardService.newAction().setFunctionName('onLogsFilterChange'));
+
+    var filterSection = CardService.newCardSection();
+    if (banner && banner.text) {
+      filterSection.addWidget(UITheme.noticeBanner(banner.kind || 'success', banner.text));
+    }
+    filterSection
+      .addWidget(UITheme.emptyState(t('logsNote')))
+      .addWidget(filterInput);
 
     var section = CardService.newCardSection()
-      .setHeader(t('toolLogsTitle') + ' (' + logs.length + ')')
-      .addWidget(UITheme.emptyState(t('logsNote')));
+      .setHeader(t('toolLogsTitle') + ' (' + logs.length + ')');
 
     if (logs.length === 0) {
       section.addWidget(UITheme.emptyState(t('recentEmpty')));
@@ -339,35 +519,52 @@ var SettingsUI = (function () {
       for (var i = 0; i < logs.length; i++) {
         var entry = logs[i];
         var detailHtml;
+        var rowIcon = CardService.Icon.DESCRIPTION;
         if (entry.error) {
-          detailHtml = UITheme.colorText(entry.error, UITheme.COLORS.DANGER, false);
+          detailHtml = UITheme.colorText('✕ ' + entry.error, UITheme.COLORS.DANGER, false);
+          rowIcon = CardService.Icon.MEMBERSHIP;
         } else if (entry.labelNames && entry.labelNames.length > 0) {
-          detailHtml = UITheme.colorText(entry.labelNames.join(' · '), UITheme.COLORS.PRIMARY, true) +
-            ' ' + UITheme.muted(entry.outcome || '');
+          detailHtml = UITheme.colorText('✓ ' + entry.labelNames.join(' · '), UITheme.COLORS.PRIMARY, true) +
+            ' ' + UITheme.muted(UITheme.formatOutcomeLabel(entry.outcome, lang));
+          rowIcon = CardService.Icon.BOOKMARK;
         } else if (entry.skipReason) {
-          detailHtml = UITheme.muted(I18n.formatSkipReason(entry.skipReason, lang));
+          detailHtml = UITheme.muted('○ ' + I18n.formatSkipReason(entry.skipReason, lang));
+          rowIcon = CardService.Icon.EMAIL;
         } else {
-          detailHtml = UITheme.esc(entry.outcome || entry.event);
+          detailHtml = UITheme.esc(UITheme.formatOutcomeLabel(entry.outcome || entry.event, lang));
         }
-        var meta = entry.ts.replace('T', ' ').slice(5, 19) + ' · ' + entry.level +
-          (entry.tokens !== null ? ' · ' + entry.tokens + ' tok' : '') +
+
+        var meta = UITheme.formatRelativePast(entry.ts, lang) + ' · ' + entry.level +
+          (entry.tokens !== null ? ' · ' + UITheme.formatNumber(entry.tokens) + ' tok' : '') +
           (entry.durationMs ? ' · ' + entry.durationMs + 'ms' : '');
 
-        section.addWidget(CardService.newDecoratedText()
+        var row = CardService.newDecoratedText()
+          .setStartIcon(UITheme.icon(rowIcon))
           .setTopLabel(meta)
           .setText(detailHtml)
-          .setWrapText(true));
+          .setWrapText(true);
+        if (entry.reason && !entry.error) {
+          row.setBottomLabel(entry.reason.slice(0, 80));
+        }
+        section.addWidget(row);
       }
     }
 
+    // Safer footer: Refresh is primary, Clear Logs is secondary
     var footer = UITheme.fixedFooter(
+      CardService.newTextButton()
+        .setText(t('btnRefreshLogs'))
+        .setOnClickAction(CardService.newAction()
+          .setFunctionName('onRefreshLogsAction')
+          .setParameters({ logFilter: filter })),
       CardService.newTextButton()
         .setText(t('btnClearLogs'))
         .setOnClickAction(CardService.newAction().setFunctionName('onClearLogsAction'))
     );
 
     return CardService.newCardBuilder()
-      .setHeader(UITheme.header(t('toolLogsTitle'), t('brandName')))
+      .setHeader(UITheme.subHeader(t('toolLogsTitle')))
+      .addSection(filterSection)
       .addSection(section)
       .setFixedFooter(footer)
       .build();
@@ -375,37 +572,79 @@ var SettingsUI = (function () {
 
   // --- Secondary Card 5: Backup API ---
 
-  function buildBackupApiCard(lang) {
+  function buildBackupApiCard(lang, banner, draft) {
     var t = function (k, v) { return I18n.t(k, lang, v); };
     var cfg = ConfigManager.getConfig();
     var secrets = Security.getSecretStatus();
 
+    var effAuth = (draft && draft.authorizedByUser !== undefined) ? Boolean(draft.authorizedByUser) : Boolean(cfg.backupApi.authorizedByUser);
+    var effEnabled = (draft && draft.enabled !== undefined) ? Boolean(draft.enabled) : Boolean(cfg.backupApi.enabled);
+    var effUrl = (draft && draft.baseUrl !== undefined) ? draft.baseUrl : (cfg.backupApi.baseUrl || '');
+    var effModel = (draft && draft.model !== undefined) ? draft.model : (cfg.backupApi.model || '');
+
+    var binding = Security.checkKeyHostBinding(effUrl, true);
+    var backupActive = Boolean(effAuth && effEnabled && secrets.hasBackupApiKey && !binding.hostMismatch);
+
+    var keyStatusHtml = secrets.hasBackupApiKey
+      ? UITheme.statusBadge(binding.hostMismatch ? 'warning' : 'success', t('apiKeySaved', {
+        masked: secrets.maskedBackupApiKey,
+        host: secrets.backupBoundHost || '-'
+      }))
+      : UITheme.statusBadge('muted', t('apiKeyMissing'));
+
     var section = CardService.newCardSection()
-      .addWidget(UITheme.noticeBanner('warning', t('backupWarn')))
-      .addWidget(UITheme.toggleRow(t('backupAuthToggle'), 'backupAuthorized', cfg.backupApi.authorizedByUser))
-      .addWidget(UITheme.toggleRow(t('backupEnableToggle'), 'backupEnabled', cfg.backupApi.enabled))
+      .addWidget(UITheme.noticeBanner('warning', t('backupWarn')));
+
+    if (banner && banner.text) {
+      section.addWidget(UITheme.noticeBanner(banner.kind || 'info', banner.text));
+    }
+
+    if (secrets.hasBackupApiKey && binding.hostMismatch) {
+      section.addWidget(UITheme.noticeBanner('warning', t('apiKeyHostChangedWarn', {
+        newHost: binding.targetHost || '-',
+        oldHost: binding.boundHost || '-'
+      })));
+    }
+
+    section
+      .addWidget(CardService.newDecoratedText()
+        .setTopLabel(t('backupStatusLabel'))
+        .setText(backupActive
+          ? UITheme.statusBadge('success', t('backupStatusActive'))
+          : UITheme.statusBadge('muted', t('backupStatusDisabled')))
+        .setWrapText(true))
+      .addWidget(UITheme.toggleRow(t('backupAuthToggle'), 'backupAuthorized', effAuth))
+      .addWidget(UITheme.toggleRow(t('backupEnableToggle'), 'backupEnabled', effEnabled))
       .addWidget(CardService.newDivider())
       .addWidget(CardService.newTextInput()
         .setFieldName('backupBaseUrl')
         .setTitle(t('baseUrlField'))
-        .setValue(cfg.backupApi.baseUrl || ''))
+        .setValue(effUrl))
+      .addWidget(CardService.newDecoratedText()
+        .setStartIcon(UITheme.icon(CardService.Icon.MEMBERSHIP))
+        .setTopLabel('Backup API Key')
+        .setText(keyStatusHtml)
+        .setWrapText(true))
       .addWidget(CardService.newTextInput()
         .setFieldName('backupApiKey')
         .setTitle(t('backupApiKeyField'))
-        .setHint(secrets.hasBackupApiKey ? secrets.maskedBackupApiKey : t('apiKeyMissing')))
+        .setHint(secrets.hasBackupApiKey ? secrets.maskedBackupApiKey : 'sk-...'))
       .addWidget(CardService.newTextInput()
         .setFieldName('backupModel')
         .setTitle(t('modelField'))
-        .setValue(cfg.backupApi.model || ''));
+        .setValue(effModel));
 
     var footer = UITheme.fixedFooter(
       CardService.newTextButton()
         .setText(t('btnSaveSettings'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onSaveBackupApiAction'))
+        .setOnClickAction(CardService.newAction().setFunctionName('onSaveBackupApiAction')),
+      CardService.newTextButton()
+        .setText(t('btnTestBackup'))
+        .setOnClickAction(CardService.newAction().setFunctionName('onTestBackupConnectionAction'))
     );
 
     return CardService.newCardBuilder()
-      .setHeader(UITheme.header(t('toolBackupTitle'), t('brandName')))
+      .setHeader(UITheme.subHeader(t('toolBackupTitle')))
       .addSection(section)
       .setFixedFooter(footer)
       .build();
@@ -413,18 +652,25 @@ var SettingsUI = (function () {
 
   // --- Secondary Card 6: Import / Export Config ---
 
-  function buildImportExportCard(lang) {
+  function buildImportExportCard(lang, banner) {
     var t = function (k, v) { return I18n.t(k, lang, v); };
     var exportedJson = JSON.stringify(ConfigManager.exportSafeConfig(), null, 2);
 
-    var section = CardService.newCardSection()
+    var exportSection = CardService.newCardSection()
+      .setHeader(t('exportSectionHeader'));
+    if (banner && banner.text) {
+      exportSection.addWidget(UITheme.noticeBanner(banner.kind || 'info', banner.text));
+    }
+    exportSection
       .addWidget(UITheme.emptyState(t('exportNote')))
       .addWidget(CardService.newTextInput()
         .setFieldName('exportedPreview')
         .setTitle('Exported JSON')
         .setMultiline(true)
-        .setValue(exportedJson))
-      .addWidget(CardService.newDivider())
+        .setValue(exportedJson));
+
+    var importSection = CardService.newCardSection()
+      .setHeader(t('importSectionHeader'))
       .addWidget(CardService.newTextInput()
         .setFieldName('importJson')
         .setTitle(t('importField'))
@@ -437,8 +683,9 @@ var SettingsUI = (function () {
     );
 
     return CardService.newCardBuilder()
-      .setHeader(UITheme.header(t('toolImportExportTitle'), t('brandName')))
-      .addSection(section)
+      .setHeader(UITheme.subHeader(t('toolImportExportTitle')))
+      .addSection(exportSection)
+      .addSection(importSection)
       .setFixedFooter(footer)
       .build();
   }
@@ -458,8 +705,11 @@ var SettingsUI = (function () {
 
     safeSection
       .addWidget(CardService.newDecoratedText()
+        .setStartIcon(UITheme.icon(CardService.Icon.CLOCK))
         .setTopLabel(lang === 'en' ? 'Active Triggers' : '当前后台触发器')
-        .setText(UITheme.bold(String(triggerCount)))
+        .setText(triggerCount > 0
+          ? UITheme.statusBadge('primary', String(triggerCount))
+          : UITheme.statusBadge('muted', '0'))
         .setButton(CardService.newTextButton()
           .setText(lang === 'en' ? 'Stop' : '停止')
           .setOnClickAction(CardService.newAction().setFunctionName('onStopAutomationAction'))))
@@ -483,7 +733,7 @@ var SettingsUI = (function () {
     );
 
     return CardService.newCardBuilder()
-      .setHeader(UITheme.header(t('toolResetTitle'), t('brandName')))
+      .setHeader(UITheme.subHeader(t('toolResetTitle')))
       .addSection(safeSection)
       .addSection(dangerSection)
       .setFixedFooter(footer)
