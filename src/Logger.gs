@@ -53,6 +53,7 @@ var AppLogger = (function () {
       event: sanitizeText(entry.event || 'process', 60),
       messageId: entry.messageId ? String(entry.messageId) : '',
       outcome: sanitizeText(entry.outcome || '', 60),
+      appliedGmailCategory: entry.appliedGmailCategory ? String(entry.appliedGmailCategory) : '',
       labelNames: Array.isArray(entry.labelNames) ? entry.labelNames.slice(0, 8) : [],
       skipReason: sanitizeText(entry.skipReason || '', 80),
       reason: sanitizeText(entry.reason || '', 120),

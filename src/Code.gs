@@ -756,6 +756,54 @@ function onSavePrivacySecurityAction(e) {
     .build();
 }
 
+function formatSyncGmailCategoriesBanner(res, lang) {
+  if (!res || res.status === 'locked') {
+    return { kind: 'warning', text: I18n.t('syncGmailCatLocked', lang) };
+  }
+  if (res.status === 'no_bound_labels') {
+    return { kind: 'warning', text: I18n.t('syncGmailCatNoBound', lang) };
+  }
+  if (res.moved === 0 && res.skippedConflict === 0) {
+    return { kind: 'info', text: I18n.t('syncGmailCatNoneFound', lang) };
+  }
+  var baseKey = res.dryRun ? 'syncGmailCatDryRunDone' : 'syncGmailCatDone';
+  var text = I18n.t(baseKey, lang, { moved: res.moved });
+  if (res.skippedConflict > 0) {
+    text += I18n.t('syncGmailCatConflictSuffix', lang, { n: res.skippedConflict });
+  }
+  if (res.hasMore) {
+    text += I18n.t('syncGmailCatMoreSuffix', lang);
+  }
+  return { kind: res.dryRun ? 'info' : 'success', text: text };
+}
+
+function onSyncLabelGmailCategoryAction(e) {
+  var lang = I18n.resolveLanguage(e);
+  var params = (e && e.parameters) || {};
+  var gmailLabelId = params.gmailLabelId || '';
+  var returnFilter = params.filter || 'all';
+  var returnPage = parseInt(params.page || '0', 10) || 0;
+
+  var res = Scheduler.syncLabeledEmailsToGmailCategories({ gmailLabelId: gmailLabelId });
+  var banner = formatSyncGmailCategoriesBanner(res, lang);
+  return CardService.newActionResponseBuilder()
+    .setNavigation(CardService.newNavigation().updateCard(
+      LabelsUI.buildLabelDetailCard(gmailLabelId, lang, returnFilter, returnPage, banner)
+    ))
+    .build();
+}
+
+function onSyncAllGmailCategoriesAction(e) {
+  var lang = I18n.resolveLanguage(e);
+  var res = Scheduler.syncLabeledEmailsToGmailCategories({});
+  var banner = formatSyncGmailCategoriesBanner(res, lang);
+  return CardService.newActionResponseBuilder()
+    .setNavigation(CardService.newNavigation().updateCard(
+      SettingsUI.buildPrivacySecurityCard(lang, banner)
+    ))
+    .build();
+}
+
 // --- Advanced Tool: Historical Batch ---
 
 function onOpenBatchAction(e) {

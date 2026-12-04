@@ -848,3 +848,243 @@ test('H17: One-way Gmail tab fallback skips Promotions/Social (0 tokens), moves 
   });
   assert.equal(env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'promotions').gmailCategory, '');
 });
+
+test('H18: Promotions tab move works in batch mode, with promo deadlines/requires_attention, with CATEGORY_UPDATES, and syncs thread', () => {
+  const env = setupReadyEnv();
+  const promoLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'promotions');
+  assert.equal(promoLabel.gmailCategory, 'CATEGORY_PROMOTIONS');
+
+  // 1. Batch mode + promo offer deadline + requires_attention=true + CATEGORY_UPDATES alongside CATEGORY_PERSONAL -> STILL moves to Promotions!
+  env.state.urlFetchHandler = () => ({
+    statusCode: 200,
+    body: {
+      choices: [{ message: { content: JSON.stringify({
+        label_ids: [promoLabel.gmailLabelId],
+        gmail_category: 'CATEGORY_PROMOTIONS',
+        priority: 'low',
+        requires_action: false,
+        requires_reply: false,
+        requires_attention: true,
+        uncertain: false,
+        reason: '双十二限时促销广告'
+      }) } }]
+    }
+  });
+  env.makeMessage({
+    id: 'm_promo_deadline_1',
+    threadId: 'th_promo_1',
+    subject: '双十二限时5折优惠',
+    bodyText: '全场低至5折，优惠券请于 2026-12-12 前领取，Offer expires on 2026-12-12！',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_PERSONAL', 'CATEGORY_UPDATES']
+  });
+  env.makeMessage({
+    id: 'm_promo_deadline_old',
+    threadId: 'th_promo_1',
+    subject: '双十二预热',
+    bodyText: '预热活动',
+    labelIds: ['INBOX', 'CATEGORY_PERSONAL']
+  });
+
+  const res = env.ctx.Scheduler.processSingleMessage('m_promo_deadline_1', { isBatch: true });
+  assert.equal(res.status, 'classified');
+  assert.equal(res.appliedLevel, 'label_only'); // Batch mode still keeps INBOX + UNREAD
+  assert.equal(res.appliedGmailCategory, 'CATEGORY_PROMOTIONS');
+  assert.ok(env.state.messages.m_promo_deadline_1.labelIds.includes('INBOX'));
+  assert.ok(env.state.messages.m_promo_deadline_1.labelIds.includes('UNREAD'));
+  assert.ok(env.state.messages.m_promo_deadline_1.labelIds.includes('CATEGORY_PROMOTIONS'));
+  assert.ok(!env.state.messages.m_promo_deadline_1.labelIds.includes('CATEGORY_PERSONAL'));
+  assert.ok(!env.state.messages.m_promo_deadline_1.labelIds.includes('CATEGORY_UPDATES'));
+  // Thread-level category sync moved the whole conversation out of Primary!
+  assert.ok(env.state.threadModifyCalls && env.state.threadModifyCalls.length === 1);
+  assert.equal(env.state.threadModifyCalls[0].threadId, 'th_promo_1');
+  assert.ok(env.state.messages.m_promo_deadline_old.labelIds.includes('CATEGORY_PROMOTIONS'));
+  assert.ok(!env.state.messages.m_promo_deadline_old.labelIds.includes('CATEGORY_PERSONAL'));
+
+  // Latest log persists appliedGmailCategory
+  const latestLog = env.ctx.AppLogger.getLatestLogForMessage('m_promo_deadline_1');
+  assert.equal(latestLog.appliedGmailCategory, 'CATEGORY_PROMOTIONS');
+
+  // 2. Manual classify on a promo email tagged ONLY CATEGORY_UPDATES (without CATEGORY_PERSONAL) -> moves to CATEGORY_PROMOTIONS
+  env.makeMessage({
+    id: 'm_promo_updates_manual',
+    threadId: 'th_promo_2',
+    subject: 'Black Friday Flash Sale',
+    bodyText: 'Huge discounts all week!',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_UPDATES']
+  });
+  const manualRes = env.ctx.Scheduler.processSingleMessage('m_promo_updates_manual', { isManual: true });
+  assert.equal(manualRes.appliedGmailCategory, 'CATEGORY_PROMOTIONS');
+  assert.ok(env.state.messages.m_promo_updates_manual.labelIds.includes('CATEGORY_PROMOTIONS'));
+  assert.ok(!env.state.messages.m_promo_updates_manual.labelIds.includes('CATEGORY_UPDATES'));
+
+  // 3. Hard safety guard: payment due / security risk NEVER moves to Promotions even if AI tagged promotions!
+  env.makeMessage({
+    id: 'm_promo_payment_guard',
+    threadId: 'th_promo_3',
+    subject: '您的会员账单待支付提醒',
+    bodyText: '您的自动续费提醒：账单到期即将扣款，请支付。',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_PERSONAL']
+  });
+  const guardedRes = env.ctx.Scheduler.processSingleMessage('m_promo_payment_guard');
+  assert.equal(guardedRes.appliedGmailCategory, '');
+  assert.ok(env.state.messages.m_promo_payment_guard.labelIds.includes('CATEGORY_PERSONAL'));
+  assert.ok(!env.state.messages.m_promo_payment_guard.labelIds.includes('CATEGORY_PROMOTIONS'));
+
+  // 4. Unified rule applies identically to Social, Updates, and Forums too (not just Promotions!)
+  const notifLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'notifications');
+  env.state.urlFetchHandler = () => ({
+    statusCode: 200,
+    body: {
+      choices: [{ message: { content: JSON.stringify({
+        label_ids: [],
+        gmail_category: 'CATEGORY_SOCIAL',
+        priority: 'low',
+        requires_action: false,
+        requires_reply: false,
+        requires_attention: true,
+        uncertain: false,
+        reason: '社交互动提醒'
+      }) } }]
+    }
+  });
+  env.makeMessage({
+    id: 'm_social_batch_1',
+    threadId: 'th_social_1',
+    subject: '有人评论了你的帖子',
+    bodyText: '活动截止日期 2026-12-20，快来看看评论',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_PERSONAL']
+  });
+  const socialRes = env.ctx.Scheduler.processSingleMessage('m_social_batch_1', { isBatch: true });
+  assert.equal(socialRes.appliedGmailCategory, 'CATEGORY_SOCIAL');
+  assert.ok(env.state.messages.m_social_batch_1.labelIds.includes('CATEGORY_SOCIAL'));
+  assert.ok(!env.state.messages.m_social_batch_1.labelIds.includes('CATEGORY_PERSONAL'));
+
+  env.state.urlFetchHandler = () => ({
+    statusCode: 200,
+    body: {
+      choices: [{ message: { content: JSON.stringify({
+        label_ids: [notifLabel.gmailLabelId],
+        gmail_category: 'CATEGORY_UPDATES',
+        priority: 'low',
+        requires_action: false,
+        requires_reply: false,
+        requires_attention: true,
+        uncertain: false,
+        reason: '常规系统状态更新'
+      }) } }]
+    }
+  });
+  env.makeMessage({
+    id: 'm_updates_batch_1',
+    threadId: 'th_updates_1',
+    subject: '周报汇总已生成',
+    bodyText: '请于 2026-12-20 前查看常规周报摘要',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_PERSONAL']
+  });
+  const updatesRes = env.ctx.Scheduler.processSingleMessage('m_updates_batch_1', { isBatch: true });
+  assert.equal(updatesRes.appliedGmailCategory, 'CATEGORY_UPDATES');
+  assert.ok(env.state.messages.m_updates_batch_1.labelIds.includes('CATEGORY_UPDATES'));
+  assert.ok(!env.state.messages.m_updates_batch_1.labelIds.includes('CATEGORY_PERSONAL'));
+
+  env.state.urlFetchHandler = () => ({
+    statusCode: 200,
+    body: {
+      choices: [{ message: { content: JSON.stringify({
+        label_ids: [],
+        gmail_category: 'CATEGORY_FORUMS',
+        priority: 'low',
+        requires_action: false,
+        requires_reply: false,
+        requires_attention: true,
+        uncertain: false,
+        reason: '开源邮件列表讨论'
+      }) } }]
+    }
+  });
+  env.makeMessage({
+    id: 'm_forums_batch_1',
+    threadId: 'th_forums_1',
+    subject: '[dev-list] RFC thread summary',
+    bodyText: 'Community digest, expires on 2026-12-20',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_PERSONAL']
+  });
+  const forumsRes = env.ctx.Scheduler.processSingleMessage('m_forums_batch_1', { isBatch: true });
+  assert.equal(forumsRes.appliedGmailCategory, 'CATEGORY_FORUMS');
+  assert.ok(env.state.messages.m_forums_batch_1.labelIds.includes('CATEGORY_FORUMS'));
+  assert.ok(!env.state.messages.m_forums_batch_1.labelIds.includes('CATEGORY_PERSONAL'));
+});
+
+test('H19: Manual 0-token sync moves previously labeled inbox emails to bound Gmail tabs while protecting conflicts & AI/Skip', () => {
+  const env = setupReadyEnv();
+  const promoLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'promotions');
+  const financeLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'finance');
+  const notifLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'notifications');
+  const skipLabel = env.ctx.LabelManager.ensureInternalLabel('AI/Skip');
+
+  // 1. Pure previously labeled promo email in Primary -> should move to Promotions (0 tokens)
+  env.makeMessage({
+    id: 'm_old_promo_1',
+    threadId: 'th_old_promo_1',
+    subject: 'Old Newsletter Sale',
+    bodyText: '50% off',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_PERSONAL', promoLabel.gmailLabelId]
+  });
+  // 2. Previously labeled promo email ALSO carrying Finance label -> MUST NOT move (conflict guard!)
+  env.makeMessage({
+    id: 'm_old_promo_conflict',
+    threadId: 'th_old_promo_conflict',
+    subject: 'Invoice + Coupon',
+    bodyText: 'Paid $30',
+    labelIds: ['INBOX', 'CATEGORY_PERSONAL', promoLabel.gmailLabelId, financeLabel.gmailLabelId]
+  });
+  // 3. Previously labeled promo email with AI/Skip -> MUST NOT move
+  env.makeMessage({
+    id: 'm_old_promo_skip',
+    threadId: 'th_old_promo_skip',
+    subject: 'Keep in Primary',
+    bodyText: 'Pinned promo',
+    labelIds: ['INBOX', 'CATEGORY_PERSONAL', promoLabel.gmailLabelId, skipLabel.id]
+  });
+  // 4. Previously labeled Notifications email in Primary -> should move to CATEGORY_UPDATES on Sync All
+  env.makeMessage({
+    id: 'm_old_notif_1',
+    threadId: 'th_old_notif_1',
+    subject: 'System Digest',
+    bodyText: 'Weekly status',
+    labelIds: ['INBOX', 'CATEGORY_PERSONAL', notifLabel.gmailLabelId]
+  });
+
+  // Dry-run check first: zero Gmail mutations
+  const dryRes = env.ctx.Scheduler.syncLabeledEmailsToGmailCategories({ gmailLabelId: promoLabel.gmailLabelId, dryRun: true });
+  assert.equal(dryRes.status, 'ok');
+  assert.equal(dryRes.dryRun, true);
+  assert.equal(dryRes.moved, 1);
+  assert.equal(dryRes.skippedConflict, 1);
+  assert.equal(env.state.urlFetchCalls.length, 0);
+  assert.ok(env.state.messages.m_old_promo_1.labelIds.includes('CATEGORY_PERSONAL'));
+
+  // Click single-label sync button in Label Detail Card -> moves m_old_promo_1 only, leaves m_old_notif_1 untouched
+  const detailResp = env.ctx.onSyncLabelGmailCategoryAction({
+    commonEventObject: { userLocale: 'zh-CN' },
+    parameters: { gmailLabelId: promoLabel.gmailLabelId, filter: 'all', page: '0' }
+  });
+  assert.equal(detailResp.notification, undefined);
+  assert.ok(detailResp.navigation.updateCard.sections[0].widgets[0].text.includes('1'));
+  assert.equal(env.state.urlFetchCalls.length, 0);
+  assert.ok(env.state.messages.m_old_promo_1.labelIds.includes('CATEGORY_PROMOTIONS'));
+  assert.ok(!env.state.messages.m_old_promo_1.labelIds.includes('CATEGORY_PERSONAL'));
+  assert.ok(env.state.messages.m_old_promo_conflict.labelIds.includes('CATEGORY_PERSONAL'));
+  assert.ok(!env.state.messages.m_old_promo_conflict.labelIds.includes('CATEGORY_PROMOTIONS'));
+  assert.ok(env.state.messages.m_old_promo_skip.labelIds.includes('CATEGORY_PERSONAL'));
+  assert.ok(env.state.messages.m_old_notif_1.labelIds.includes('CATEGORY_PERSONAL'));
+
+  // Click Sync All button in Privacy & Safety Card -> moves m_old_notif_1 to CATEGORY_UPDATES (0 tokens)
+  const allResp = env.ctx.onSyncAllGmailCategoriesAction({
+    commonEventObject: { userLocale: 'zh-CN' }
+  });
+  assert.equal(allResp.notification, undefined);
+  assert.ok(allResp.navigation.updateCard.sections[0].widgets[0].text.includes('1'));
+  assert.equal(env.state.urlFetchCalls.length, 0);
+  assert.ok(env.state.messages.m_old_notif_1.labelIds.includes('CATEGORY_UPDATES'));
+  assert.ok(!env.state.messages.m_old_notif_1.labelIds.includes('CATEGORY_PERSONAL'));
+});

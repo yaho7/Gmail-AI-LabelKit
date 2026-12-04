@@ -203,7 +203,7 @@ var LabelsUI = (function () {
       .build();
   }
 
-  function buildLabelDetailCard(gmailLabelId, lang, returnFilter, returnPage) {
+  function buildLabelDetailCard(gmailLabelId, lang, returnFilter, returnPage, banner) {
     var t = function (k, v) { return I18n.t(k, lang, v); };
     var cfg = ConfigManager.getConfig();
     var target = null;
@@ -266,8 +266,11 @@ var LabelsUI = (function () {
       gmailCatInput.addItem(I18n.formatGmailCategoryName(catId, lang), catId, (target.gmailCategory || '') === catId);
     }
 
-    var section = CardService.newCardSection()
-      .addWidget(CardService.newDecoratedText()
+    var section = CardService.newCardSection();
+    if (banner && banner.text) {
+      section.addWidget(UITheme.noticeBanner(banner.kind || 'success', banner.text));
+    }
+    section.addWidget(CardService.newDecoratedText()
         .setStartIcon(UITheme.labelIcon(target))
         .setTopLabel(t('labelCurrentPreview'))
         .setText(UITheme.gmailColorDot(target.colorBg) + UITheme.bold(target.name))
@@ -276,6 +279,11 @@ var LabelsUI = (function () {
     if (target.protectedCategory) {
       section.addWidget(UITheme.noticeBanner('warning', t('labelProtectedNotice')));
     }
+
+    var activeTabs = Array.isArray(cfg.enabledGmailCategoryTabs)
+      ? cfg.enabledGmailCategoryTabs
+      : ConfigManager.DEFAULT_ENABLED_GMAIL_TABS;
+    var canSyncGmailCat = Boolean(target.gmailCategory && !target.protectedCategory && activeTabs.indexOf(target.gmailCategory) !== -1);
 
     section
       .addWidget(CardService.newDivider())
@@ -288,7 +296,22 @@ var LabelsUI = (function () {
         .setTitle(t('labelNameEditable'))
         .setValue(nameParts.baseName || target.name))
       .addWidget(colorInput)
-      .addWidget(gmailCatInput)
+      .addWidget(gmailCatInput);
+
+    if (canSyncGmailCat) {
+      var catShort = I18n.formatGmailCategoryShort(target.gmailCategory, lang);
+      section.addWidget(CardService.newTextButton()
+        .setText(t('btnSyncLabelToGmailCat', { cat: catShort }))
+        .setOnClickAction(CardService.newAction()
+          .setFunctionName('onSyncLabelGmailCategoryAction')
+          .setParameters({
+            gmailLabelId: target.gmailLabelId,
+            filter: String(returnFilter || 'all'),
+            page: String(returnPage || 0)
+          })));
+    }
+
+    section
       .addWidget(CardService.newTextInput()
         .setFieldName('description')
         .setTitle(t('labelDescField'))

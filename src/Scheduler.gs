@@ -343,6 +343,18 @@ var Scheduler = (function () {
 
       if (!effectiveDryRun && (resolution.addLabelIds.length > 0 || resolution.removeLabelIds.length > 0)) {
         modifyResult = GmailService.modifyMessage(messageId, resolution.addLabelIds, resolution.removeLabelIds);
+        // Gmail inbox tabs render at the thread level; sync the category swap onto the thread as well
+        if (resolution.appliedGmailCategory && liveMsg && liveMsg.threadId) {
+          try {
+            GmailService.modifyThreadCategory(
+              liveMsg.threadId,
+              resolution.appliedGmailCategory,
+              resolution.categoryRemoveLabelIds || ['CATEGORY_PERSONAL']
+            );
+          } catch (threadCatErr) {
+            // Message-level modify already succeeded; ignore thread-level fallback error
+          }
+        }
       }
 
       // Mark processed on real (non-dry-run) runs to prevent duplicate processing across all entrypoints
@@ -365,6 +377,7 @@ var Scheduler = (function () {
       AppLogger.info('message_classified', {
         messageId: messageId,
         outcome: effectiveDryRun ? 'dry_run:' + resolution.appliedLevel : resolution.appliedLevel,
+        appliedGmailCategory: resolution.appliedGmailCategory || '',
         labelNames: resolution.matchedLabelNames,
         reason: aiOutcome.classification ? aiOutcome.classification.reason : '',
         requiresAction: Boolean(aiOutcome.classification && aiOutcome.classification.requires_action),
@@ -939,6 +952,205 @@ var Scheduler = (function () {
     return StateManager.setBatchState(StateManager.getDefaultBatchState());
   }
 
+  /**
+   * 0-Token retroactive sync: moves already-labeled Inbox emails into their bound
+   * Gmail native category tab (Promotions / Social / Updates / Forums).
+   * - Never invokes AI (0 tokens).
+   * - Never archives or marks read (keeps INBOX and UNREAD intact).
+   * - Conservatively skips any email that also carries a protected or conflicting user label, or AI/Skip.
+   */
+  function syncLabeledEmailsToGmailCategories(options) {
+    var opts = options || {};
+    return withUserLock(opts, function () {
+      var started = Date.now();
+      var cfg = ConfigManager.getConfig();
+      var effectiveDryRun = opts.dryRun !== undefined ? Boolean(opts.dryRun) : Boolean(cfg.dryRun);
+      var timeBudgetMs = opts.maxDurationMs || INTERACTIVE_MAX_DURATION_MS;
+      var maxMessages = Math.min(Math.max(parseInt(opts.maxMessages, 10) || 50, 1), 100);
+      var filterLabelId = opts.gmailLabelId ? String(opts.gmailLabelId) : '';
+
+      var activeTabs = Array.isArray(cfg.enabledGmailCategoryTabs)
+        ? cfg.enabledGmailCategoryTabs
+        : ConfigManager.DEFAULT_ENABLED_GMAIL_TABS;
+
+      var allCategories = [
+        'CATEGORY_PERSONAL',
+        'CATEGORY_PROMOTIONS',
+        'CATEGORY_SOCIAL',
+        'CATEGORY_UPDATES',
+        'CATEGORY_FORUMS'
+      ];
+      var excludeTokenMap = {
+        CATEGORY_PROMOTIONS: '-category:promotions',
+        CATEGORY_SOCIAL: '-category:social',
+        CATEGORY_UPDATES: '-category:updates',
+        CATEGORY_FORUMS: '-category:forums'
+      };
+
+      var cfgByLabelId = {};
+      var targetLabels = [];
+      for (var i = 0; i < (cfg.labels || []).length; i++) {
+        var lbl = cfg.labels[i];
+        if (!lbl || !lbl.gmailLabelId) continue;
+        cfgByLabelId[lbl.gmailLabelId] = lbl;
+        if (filterLabelId && lbl.gmailLabelId !== filterLabelId) continue;
+        if (!filterLabelId && !lbl.enabled) continue;
+        if (lbl.protectedCategory) continue;
+        var cat = lbl.gmailCategory ? String(lbl.gmailCategory) : '';
+        if (cat && activeTabs.indexOf(cat) !== -1 && excludeTokenMap[cat]) {
+          targetLabels.push(lbl);
+        }
+      }
+
+      if (targetLabels.length === 0) {
+        return {
+          status: 'no_bound_labels',
+          dryRun: effectiveDryRun,
+          checked: 0,
+          moved: 0,
+          skipped: 0,
+          skippedConflict: 0,
+          hasMore: false,
+          targetLabels: 0,
+          durationMs: Date.now() - started
+        };
+      }
+
+      var labelContext = opts.labelContext || LabelManager.buildLabelContext(cfg);
+      var excludedLabelIds = cfg.excludedLabelIds || [];
+      var seenMsgIds = {};
+      var checked = 0;
+      var moved = 0;
+      var skipped = 0;
+      var skippedConflict = 0;
+      var hasMore = false;
+
+      for (var t = 0; t < targetLabels.length; t++) {
+        if ((Date.now() - started) >= timeBudgetMs || checked >= maxMessages) {
+          hasMore = true;
+          break;
+        }
+        var targetLbl = targetLabels[t];
+        var targetCat = String(targetLbl.gmailCategory);
+        var liveLbl = labelContext.byId[targetLbl.gmailLabelId];
+        var labelNameForQuery = (liveLbl && liveLbl.name) || targetLbl.name || '';
+        if (!labelNameForQuery) continue;
+
+        var escapedName = String(labelNameForQuery).replace(/"/g, '\\"');
+        var query = 'in:inbox label:"' + escapedName + '" ' + excludeTokenMap[targetCat];
+        var remaining = maxMessages - checked;
+        var listRes = GmailService.listMessages(query, Math.min(remaining, 50), '');
+        var items = (listRes && Array.isArray(listRes.messages)) ? listRes.messages : [];
+        if (listRes && listRes.nextPageToken) {
+          hasMore = true;
+        }
+
+        for (var m = 0; m < items.length; m++) {
+          if ((Date.now() - started) >= timeBudgetMs || checked >= maxMessages) {
+            hasMore = true;
+            break;
+          }
+          var mid = items[m] && items[m].id;
+          if (!mid || seenMsgIds[mid]) continue;
+          seenMsgIds[mid] = true;
+
+          var liveMsg;
+          try {
+            liveMsg = GmailService.getMessage(mid, 'minimal');
+          } catch (e) {
+            continue;
+          }
+          var liveIds = Array.isArray(liveMsg && liveMsg.labelIds) ? liveMsg.labelIds : [];
+          if (liveIds.indexOf('INBOX') === -1 || liveIds.indexOf('TRASH') !== -1 || liveIds.indexOf('SPAM') !== -1 || liveIds.indexOf('DRAFT') !== -1) {
+            continue;
+          }
+          if (liveIds.indexOf(targetLbl.gmailLabelId) === -1 || liveIds.indexOf(targetCat) !== -1) {
+            continue;
+          }
+
+          checked++;
+
+          // Respect AI/Skip and user-excluded labels
+          if (labelContext.skipLabelId && liveIds.indexOf(labelContext.skipLabelId) !== -1) {
+            skipped++;
+            continue;
+          }
+          var hasExcluded = false;
+          for (var ex = 0; ex < excludedLabelIds.length; ex++) {
+            if (liveIds.indexOf(excludedLabelIds[ex]) !== -1) {
+              hasExcluded = true;
+              break;
+            }
+          }
+          if (hasExcluded) {
+            skipped++;
+            continue;
+          }
+
+          // Conservative multi-label guard: skip if message also carries any protected, unbound, or conflicting user content label
+          var userContentIds = LabelManager.getUserContentLabelIds(liveIds, labelContext, cfg);
+          var conflict = false;
+          for (var u = 0; u < userContentIds.length; u++) {
+            var otherId = userContentIds[u];
+            if (otherId === targetLbl.gmailLabelId) continue;
+            var otherCfg = cfgByLabelId[otherId];
+            if (!otherCfg || otherCfg.protectedCategory || otherCfg.gmailCategory !== targetCat) {
+              conflict = true;
+              break;
+            }
+          }
+          if (conflict) {
+            skipped++;
+            skippedConflict++;
+            continue;
+          }
+
+          var removeCats = [];
+          for (var c = 0; c < allCategories.length; c++) {
+            var cid = allCategories[c];
+            if (cid === targetCat) continue;
+            if (cid === 'CATEGORY_PERSONAL' || liveIds.indexOf(cid) !== -1) {
+              removeCats.push(cid);
+            }
+          }
+
+          if (!effectiveDryRun) {
+            GmailService.modifyMessage(mid, [targetCat], removeCats);
+            if (liveMsg.threadId) {
+              try {
+                GmailService.modifyThreadCategory(liveMsg.threadId, targetCat, removeCats);
+              } catch (threadErr) {
+                // Message-level move already succeeded
+              }
+            }
+          }
+          moved++;
+        }
+      }
+
+      AppLogger.info('sync_gmail_categories', {
+        outcome: effectiveDryRun ? 'dry_run:sync_gmail_categories' : 'sync_gmail_categories',
+        reason: 'moved=' + moved + ', skipped=' + skipped + ', conflict=' + skippedConflict,
+        tokens: 0,
+        usageSource: 'local',
+        durationMs: Date.now() - started,
+        dryRun: effectiveDryRun
+      });
+
+      return {
+        status: 'ok',
+        dryRun: effectiveDryRun,
+        checked: checked,
+        moved: moved,
+        skipped: skipped,
+        skippedConflict: skippedConflict,
+        hasMore: hasMore,
+        targetLabels: targetLabels.length,
+        durationMs: Date.now() - started
+      };
+    });
+  }
+
   return {
     HANDLER_SCHEDULED_CHECK: HANDLER_SCHEDULED_CHECK,
     TRIGGER_MAX_DURATION_MS: TRIGGER_MAX_DURATION_MS,
@@ -959,6 +1171,7 @@ var Scheduler = (function () {
     pauseBatchJob: pauseBatchJob,
     resumeBatchJob: resumeBatchJob,
     retryFailedBatch: retryFailedBatch,
-    resetBatchJob: resetBatchJob
+    resetBatchJob: resetBatchJob,
+    syncLabeledEmailsToGmailCategories: syncLabeledEmailsToGmailCategories
   };
 })();

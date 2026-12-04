@@ -230,6 +230,38 @@ var GmailService = (function () {
     };
   }
 
+  /**
+   * Moves an entire Gmail thread between native category tabs (strictly restricted to CATEGORY_* labels).
+   * Gmail UI renders inbox tabs at the thread level, so syncing the thread ensures the conversation moves reliably.
+   */
+  function modifyThreadCategory(threadId, addCategoryId, removeCategoryIds) {
+    if (!threadId) return { modified: false };
+    var addId = String(addCategoryId || '').trim();
+    var safeAdd = (addId && GMAIL_CATEGORY_LABEL_IDS.indexOf(addId) !== -1 && addId !== 'CATEGORY_PERSONAL')
+      ? [addId]
+      : [];
+    var safeRemove = [];
+    if (Array.isArray(removeCategoryIds)) {
+      for (var i = 0; i < removeCategoryIds.length; i++) {
+        var rid = String(removeCategoryIds[i] || '').trim();
+        if (rid && rid !== addId && GMAIL_CATEGORY_LABEL_IDS.indexOf(rid) !== -1 && safeRemove.indexOf(rid) === -1) {
+          safeRemove.push(rid);
+        }
+      }
+    }
+    if (safeAdd.length === 0) return { modified: false };
+
+    var body = { addLabelIds: safeAdd };
+    if (safeRemove.length > 0) body.removeLabelIds = safeRemove;
+    var updated = Gmail.Users.Threads.modify(body, 'me', String(threadId));
+    return {
+      modified: true,
+      addLabelIds: safeAdd,
+      removeLabelIds: safeRemove,
+      thread: updated
+    };
+  }
+
   return {
     getProfile: getProfile,
     listLabels: listLabels,
@@ -241,6 +273,7 @@ var GmailService = (function () {
     listMessages: listMessages,
     getMessage: getMessage,
     getThreadMinimalContext: getThreadMinimalContext,
-    modifyMessage: modifyMessage
+    modifyMessage: modifyMessage,
+    modifyThreadCategory: modifyThreadCategory
   };
 })();

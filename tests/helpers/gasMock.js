@@ -298,6 +298,19 @@ function createGasEnv(options = {}) {
       Threads: {
         get: (_userId, threadId) => {
           return state.threads[threadId] || { id: threadId, messages: [] };
+        },
+        modify: (body, _userId, threadId) => {
+          state.threadModifyCalls = state.threadModifyCalls || [];
+          state.threadModifyCalls.push({ threadId, addLabelIds: body.addLabelIds || [], removeLabelIds: body.removeLabelIds || [] });
+          for (const msg of Object.values(state.messages)) {
+            if (msg.threadId === threadId) {
+              const set = new Set(msg.labelIds || []);
+              for (const a of (body.addLabelIds || [])) set.add(a);
+              for (const r of (body.removeLabelIds || [])) set.delete(r);
+              msg.labelIds = Array.from(set);
+            }
+          }
+          return { id: threadId };
         }
       }
     }

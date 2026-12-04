@@ -55,32 +55,49 @@ var RuleEngine = (function () {
     personal: true
   };
 
+  // Protection reasons that restrict auto-read/auto-archive only,
+  // and should NOT block moving non-critical emails into any of the 4 native Gmail tabs
+  // (CATEGORY_PROMOTIONS / CATEGORY_SOCIAL / CATEGORY_UPDATES / CATEGORY_FORUMS).
+  // Hard safety protections (security_risk, payment_or_renewal_due, service_outage_alert,
+  // protected_category:*, requires_reply, requires_action, high_priority, uncertain,
+  // invalid_ai_schema, unknown_label_id_dropped, force_label_only) ALWAYS block tab moves.
+  var CATEGORY_ROUTING_SOFT_REASONS = {
+    no_matched_labels: true,
+    batch_mode_label_only: true,
+    explicit_deadline: true,
+    requires_attention: true
+  };
+
+  function hasBlockingProtectionForCategory(protectionReasons) {
+    var list = Array.isArray(protectionReasons) ? protectionReasons : [];
+    for (var i = 0; i < list.length; i++) {
+      if (!CATEGORY_ROUTING_SOFT_REASONS[list[i]]) return true;
+    }
+    return false;
+  }
+
   /**
-   * One-way Gmail tab fallback for emails that slipped into Primary:
+   * One-way Gmail tab fallback for emails that slipped into Primary (applies uniformly to all 4 native tabs:
+   * CATEGORY_PROMOTIONS, CATEGORY_SOCIAL, CATEGORY_UPDATES, CATEGORY_FORUMS):
    * - Never scans or pulls emails from other tabs back into Primary.
-   * - Priority 1: Explicit per-label binding (e.g. Promotions -> CATEGORY_PROMOTIONS, Notifications -> CATEGORY_UPDATES, or custom label bindings).
+   * - Priority 1: Explicit per-label binding (e.g. Promotions -> CATEGORY_PROMOTIONS, Notifications -> CATEGORY_UPDATES, or custom bindings to Social/Forums).
    * - Priority 2: When config.gmailCategoryFallbackEnabled is ON, uses AI's optional gmail_category
-   *   (CATEGORY_PROMOTIONS / CATEGORY_SOCIAL / CATEGORY_UPDATES / CATEGORY_FORUMS) to catch missed Social/Forums/Promotions/Updates
+   *   (CATEGORY_PROMOTIONS / CATEGORY_SOCIAL / CATEGORY_UPDATES / CATEGORY_FORUMS) to catch missed emails
    *   even if no dedicated label exists, while NEVER demoting core Primary categories (finance/orders/security/schedule/support/documents/personal).
-   * - Always requires zero safety protections and email still in INBOX (not already in Promotions/Social).
+   * - Strictly respects all hard safety guards across all 4 categories; always keeps INBOX & UNREAD intact.
    */
-  function resolveTargetGmailCategory(matchedConfigs, protectionReasons, liveLabelIds, classification, config) {
+  function resolveTargetGmailCategory(matchedConfigs, protectionReasons, liveLabelIds, classification, config, opts) {
     if (!Array.isArray(liveLabelIds) || liveLabelIds.indexOf('INBOX') === -1) return '';
-    if (protectionReasons && protectionReasons.length > 0) return '';
+    if (hasBlockingProtectionForCategory(protectionReasons)) return '';
 
     var activeTabs = getActiveGmailCategoryTabs(config);
     if (activeTabs.length === 0) return '';
 
-    // Only act as a fallback for emails NOT already sitting in one of the user's enabled non-Primary tabs
-    for (var t = 0; t < activeTabs.length; t++) {
-      if (liveLabelIds.indexOf(activeTabs[t]) !== -1) {
-        return '';
-      }
-    }
-
+    var isManual = Boolean(opts && opts.isManual);
+    var hasPrimary = liveLabelIds.indexOf('CATEGORY_PERSONAL') !== -1;
     var configs = Array.isArray(matchedConfigs) ? matchedConfigs : [];
 
-    // Priority 1: Explicit per-label Gmail category bindings (only into tabs the user enabled in Gmail)
+    // Priority 1: Explicit per-label Gmail category bindings (applies uniformly to all enabled Gmail tabs)
     if (configs.length > 0) {
       var boundCats = [];
       for (var i = 0; i < configs.length; i++) {
@@ -101,18 +118,34 @@ var RuleEngine = (function () {
             break;
           }
         }
-        if (allAgree) return target;
-        // Mixed bound + unbound labels -> conservative, stay in Primary
-        return '';
+        if (!allAgree) {
+          // Mixed bound + unbound labels -> conservative, stay in Primary
+          return '';
+        }
+        if (liveLabelIds.indexOf(target) !== -1) {
+          return '';
+        }
+        return target;
       }
     }
 
     // Priority 2: AI native Gmail category fallback (strictly limited to user's enabled Gmail category tabs)
     if (config && config.gmailCategoryFallbackEnabled === false) return '';
+
     var aiCat = (classification && typeof classification.gmail_category === 'string')
       ? classification.gmail_category.trim().toUpperCase()
       : '';
     if (!aiCat || activeTabs.indexOf(aiCat) === -1) return '';
+    if (liveLabelIds.indexOf(aiCat) !== -1) return '';
+
+    // Avoid bouncing an email already sitting in a different enabled non-Primary tab unless it is in Primary or manually triggered
+    if (!isManual && !hasPrimary) {
+      for (var t = 0; t < activeTabs.length; t++) {
+        if (liveLabelIds.indexOf(activeTabs[t]) !== -1) {
+          return '';
+        }
+      }
+    }
 
     // Never auto-demote emails matched to core Primary categories (finance, orders, security, schedule, support, documents, personal)
     // or labels the user explicitly unbound (e.g. promotions/notifications with gmailCategory === '')
@@ -445,9 +478,9 @@ var RuleEngine = (function () {
     }
 
     // Optional Gmail native category tab routing (one-way fallback for Primary: Promotions/Social/Updates/Forums)
-    var categoryProtectionReasons = protectionReasons.filter(function (r) { return r !== 'no_matched_labels'; });
-    var targetGmailCategory = resolveTargetGmailCategory(matchedConfigs, categoryProtectionReasons, liveLabelIds, classification, config);
+    var targetGmailCategory = resolveTargetGmailCategory(matchedConfigs, protectionReasons, liveLabelIds, classification, config, opts);
     var appliedGmailCategory = '';
+    var categoryRemoveLabelIds = [];
     if (targetGmailCategory && removeLabelIds.indexOf('INBOX') === -1) {
       if (liveLabelIds.indexOf(targetGmailCategory) === -1 && addLabelIds.indexOf(targetGmailCategory) === -1) {
         addLabelIds.push(targetGmailCategory);
@@ -455,8 +488,15 @@ var RuleEngine = (function () {
       }
       for (var gc = 0; gc < ALL_GMAIL_CATEGORIES.length; gc++) {
         var existingCat = ALL_GMAIL_CATEGORIES[gc];
-        if (existingCat !== targetGmailCategory && liveLabelIds.indexOf(existingCat) !== -1 && removeLabelIds.indexOf(existingCat) === -1) {
-          removeLabelIds.push(existingCat);
+        if (existingCat === targetGmailCategory) continue;
+        // Always include CATEGORY_PERSONAL (Primary) when moving to a non-Primary tab so Gmail reliably moves it out of Primary
+        if (existingCat === 'CATEGORY_PERSONAL' || liveLabelIds.indexOf(existingCat) !== -1) {
+          if (removeLabelIds.indexOf(existingCat) === -1) {
+            removeLabelIds.push(existingCat);
+          }
+          if (categoryRemoveLabelIds.indexOf(existingCat) === -1) {
+            categoryRemoveLabelIds.push(existingCat);
+          }
           appliedGmailCategory = targetGmailCategory;
         }
       }
@@ -469,6 +509,7 @@ var RuleEngine = (function () {
       abortReason: '',
       addLabelIds: addLabelIds,
       removeLabelIds: removeLabelIds,
+      categoryRemoveLabelIds: categoryRemoveLabelIds,
       matchedLabelNames: matchedLabelNames,
       appliedLevel: appliedLevel,
       appliedGmailCategory: appliedGmailCategory,

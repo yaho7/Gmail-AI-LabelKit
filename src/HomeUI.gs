@@ -400,6 +400,7 @@ var HomeUI = (function () {
         ts: latestLog.ts,
         matchedLabelNames: latestLog.labelNames || [],
         appliedLevel: (latestLog.outcome || 'label_only').replace(/^dry_run:/, ''),
+        appliedGmailCategory: latestLog.appliedGmailCategory || '',
         classification: {
           reason: latestLog.reason || '',
           requires_action: Boolean(latestLog.requiresAction),
