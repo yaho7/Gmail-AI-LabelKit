@@ -4,7 +4,9 @@
   "description": "AI LabelKit – Smart Email Labeling for Gmail (Google Apps Script + Workspace Add-on)",
   "private": true,
   "scripts": {
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "sync:providers": "node scripts/sync-providers.js",
+    "check:providers": "node scripts/sync-providers.js --check"
   },
   "engines": {
     "node": ">=18.0.0"

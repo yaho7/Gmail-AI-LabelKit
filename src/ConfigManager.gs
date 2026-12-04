@@ -16,26 +16,27 @@ var ConfigManager = (function () {
   var ALLOWED_GMAIL_CATEGORIES = ['', 'CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL', 'CATEGORY_UPDATES', 'CATEGORY_FORUMS'];
   var DEFAULT_ENABLED_GMAIL_TABS = ['CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL', 'CATEGORY_UPDATES', 'CATEGORY_FORUMS'];
 
+  // BEGIN GENERATED PROVIDER_PRESETS (scripts/sync-providers.js)
   var PROVIDER_PRESETS = [
     {
       id: 'openai',
       name: 'OpenAI',
       baseUrl: 'https://api.openai.com/v1',
-      defaultModel: 'gpt-4o-mini',
+      defaultModel: 'gpt-5.4-mini',
       useJsonMode: true
     },
     {
       id: 'deepseek',
       name: 'DeepSeek',
-      baseUrl: 'https://api.deepseek.com/v1',
-      defaultModel: 'deepseek-chat',
+      baseUrl: 'https://api.deepseek.com',
+      defaultModel: 'deepseek-flash',
       useJsonMode: true
     },
     {
       id: 'gemini',
       name: 'Google Gemini (OpenAI Compatible)',
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-      defaultModel: 'gemini-2.5-flash',
+      defaultModel: 'gemini-flash-latest',
       useJsonMode: true
     },
     {
@@ -47,38 +48,87 @@ var ConfigManager = (function () {
     },
     {
       id: 'siliconflow',
-      name: 'SiliconFlow (硅基流动)',
+      name: 'SiliconFlow 硅基流动 (中国)',
       baseUrl: 'https://api.siliconflow.cn/v1',
-      defaultModel: 'Qwen/Qwen2.5-7B-Instruct',
+      defaultModel: 'deepseek-ai/DeepSeek-V4.1-Flash',
+      useJsonMode: true
+    },
+    {
+      id: 'siliconflow-global',
+      name: 'SiliconFlow (Global)',
+      baseUrl: 'https://api.siliconflow.com/v1',
+      defaultModel: 'zai-org/GLM-5.3-Flash',
       useJsonMode: true
     },
     {
       id: 'dashscope',
-      name: '阿里云百炼 (DashScope)',
+      name: '阿里云百炼 DashScope (中国)',
       baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-      defaultModel: 'qwen-plus',
+      defaultModel: 'qwen3.8-flash',
+      useJsonMode: true
+    },
+    {
+      id: 'dashscope-global',
+      name: 'Alibaba Model Studio (Global)',
+      baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+      defaultModel: 'qwen3.8-flash',
+      useJsonMode: true
+    },
+    {
+      id: 'volcengine',
+      name: '火山方舟 Volcengine Ark',
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+      defaultModel: 'doubao-seed-2-1-lite-260915',
+      useJsonMode: true
+    },
+    {
+      id: 'zhipu',
+      name: '智谱清言 Zhipu AI (中国)',
+      baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+      defaultModel: 'glm-5.3-flash',
+      useJsonMode: true
+    },
+    {
+      id: 'zai',
+      name: 'Z.AI (Global)',
+      baseUrl: 'https://api.z.ai/api/paas/v4',
+      defaultModel: 'glm-5.3-flash',
+      useJsonMode: true
+    },
+    {
+      id: 'moonshot',
+      name: 'Moonshot Kimi (中国)',
+      baseUrl: 'https://api.moonshot.cn/v1',
+      defaultModel: 'kimi-k3',
+      useJsonMode: true
+    },
+    {
+      id: 'moonshot-global',
+      name: 'Moonshot Kimi (Global)',
+      baseUrl: 'https://api.moonshot.ai/v1',
+      defaultModel: 'kimi-k3',
       useJsonMode: true
     },
     {
       id: 'groq',
       name: 'Groq',
       baseUrl: 'https://api.groq.com/openai/v1',
-      defaultModel: 'llama-3.3-70b-versatile',
+      defaultModel: 'openai/gpt-oss-20b',
       useJsonMode: true
     },
     {
-      id: 'newapi',
-      name: 'New API / One API',
-      baseUrl: 'https://your-gateway.example.com/v1',
-      defaultModel: 'gpt-4o-mini',
+      id: 'xai',
+      name: 'xAI (Grok)',
+      baseUrl: 'https://api.x.ai/v1',
+      defaultModel: 'grok-4.3',
       useJsonMode: true
     },
     {
-      id: 'ollama',
-      name: 'Ollama (HTTPS Public Gateway)',
-      baseUrl: 'https://your-ollama-host.example.com/v1',
-      defaultModel: 'qwen2.5:7b',
-      useJsonMode: false
+      id: 'mistral',
+      name: 'Mistral AI',
+      baseUrl: 'https://api.mistral.ai/v1',
+      defaultModel: 'mistral-small-latest',
+      useJsonMode: true
     },
     {
       id: 'custom',
@@ -88,6 +138,7 @@ var ConfigManager = (function () {
       useJsonMode: false
     }
   ];
+  // END GENERATED PROVIDER_PRESETS
 
   function getPresetById(id) {
     for (var i = 0; i < PROVIDER_PRESETS.length; i++) {

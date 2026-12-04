@@ -1,0 +1,301 @@
+{
+  "source": "https://models.dev/api.json",
+  "presets": [
+    {
+      "id": "openai",
+      "modelsDevId": "openai",
+      "name": "OpenAI",
+      "fallbackBaseUrl": "https://api.openai.com/v1",
+      "preferredModels": [
+        "gpt-5.4-mini",
+        "gpt-5-mini",
+        "gpt-4.1-mini",
+        "gpt-4o-mini"
+      ],
+      "useJsonMode": true
+    },
+    {
+      "id": "deepseek",
+      "modelsDevId": "deepseek",
+      "name": "DeepSeek",
+      "fallbackBaseUrl": "https://api.deepseek.com",
+      "preferredModels": [
+        "deepseek-flash",
+        "deepseek-chat",
+        "deepseek-v4-pro"
+      ],
+      "useJsonMode": true
+    },
+    {
+      "id": "gemini",
+      "modelsDevId": "google",
+      "name": "Google Gemini (OpenAI Compatible)",
+      "fallbackBaseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "preferredModels": [
+        "gemini-flash-latest",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-2.5-flash",
+        "gemini-flash-lite-latest"
+      ],
+      "useJsonMode": true
+    },
+    {
+      "id": "openrouter",
+      "modelsDevId": "openrouter",
+      "name": "OpenRouter",
+      "fallbackBaseUrl": "https://openrouter.ai/api/v1",
+      "preferredModels": [
+        "openai/gpt-4o-mini",
+        "google/gemini-3.6-flash",
+        "google/gemini-2.5-flash-lite"
+      ],
+      "useJsonMode": true
+    },
+    {
+      "id": "siliconflow",
+      "modelsDevId": "siliconflow-cn",
+      "name": "SiliconFlow 硅基流动 (中国)",
+      "fallbackBaseUrl": "https://api.siliconflow.cn/v1",
+      "preferredModels": [
+        "deepseek-ai/DeepSeek-V4.1-Flash",
+        "zai-org/GLM-5.3-Flash",
+        "Qwen/Qwen3.8-27B"
+      ],
+      "useJsonMode": true
+    },
+    {
+      "id": "siliconflow-global",
+      "modelsDevId": "siliconflow",
+      "name": "SiliconFlow (Global)",
+      "fallbackBaseUrl": "https://api.siliconflow.com/v1",
+      "preferredModels": [
+        "zai-org/GLM-5.3-Flash",
+        "deepseek-ai/DeepSeek-V4-Flash-0731"
+      ],
+      "useJsonMode": true
+    },
+    {
+      "id": "dashscope",
+      "modelsDevId": "alibaba-cn",
+      "name": "阿里云百炼 DashScope (中国)",
+      "fallbackBaseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "preferredModels": [
+        "qwen-flash",
+        "qwen3.8-flash",
+        "qwen-plus"
+      ],
+      "useJsonMode": true
+    },
+    {
+      "id": "dashscope-global",
+      "modelsDevId": "alibaba",
+      "name": "Alibaba Model Studio (Global)",
+      "fallbackBaseUrl": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+      "preferredModels": [
+        "qwen-flash",
+        "qwen3.8-flash",
+        "qwen-plus"
+      ],
+      "useJsonMode": true
+    },
+    {
+      "id": "volcengine",
+      "modelsDevId": "volcengine",
+      "name": "火山方舟 Volcengine Ark",
+      "fallbackBaseUrl": "https://ark.cn-beijing.volces.com/api/v3",
+      "preferredModels": [
+        "doubao-seed-2-1-lite-260915",
+        "deepseek-v4-1-flash-261017",
+        "glm-5-3-flash-260828"
+      ],
+      "useJsonMode": true
+    },
+    {
+      "id": "zhipu",
+      "modelsDevId": "zhipuai",
+      "name": "智谱清言 Zhipu AI (中国)",
+      "fallbackBaseUrl": "https://open.bigmodel.cn/api/paas/v4",
+      "preferredModels": [
+        "glm-5.3-flash",
+        "glm-4.7-flash",
+        "glm-5.3"
+      ],
+      "useJsonMode": true
+    },
+    {
+      "id": "zai",
+      "modelsDevId": "zai",
+      "name": "Z.AI (Global)",
+      "fallbackBaseUrl": "https://api.z.ai/api/paas/v4",
+      "preferredModels": [
+        "glm-5.3-flash",
+        "glm-4.5-air",
+        "glm-5.3"
+      ],
+      "useJsonMode": true
+    },
+    {
+      "id": "moonshot",
+      "modelsDevId": "moonshotai-cn",
+      "name": "Moonshot Kimi (中国)",
+      "fallbackBaseUrl": "https://api.moonshot.cn/v1",
+      "preferredModels": [
+        "kimi-k3",
+        "kimi-k3.1-pro"
+      ],
+      "useJsonMode": true
+    },
+    {
+      "id": "moonshot-global",
+      "modelsDevId": "moonshotai",
+      "name": "Moonshot Kimi (Global)",
+      "fallbackBaseUrl": "https://api.moonshot.ai/v1",
+      "preferredModels": [
+        "kimi-k3",
+        "kimi-k3.1-pro"
+      ],
+      "useJsonMode": true
+    },
+    {
+      "id": "groq",
+      "modelsDevId": "groq",
+      "name": "Groq",
+      "fallbackBaseUrl": "https://api.groq.com/openai/v1",
+      "preferredModels": [
+        "llama-3.3-70b-versatile",
+        "openai/gpt-oss-20b",
+        "qwen/qwen3.8-27b"
+      ],
+      "useJsonMode": true
+    },
+    {
+      "id": "xai",
+      "modelsDevId": "xai",
+      "name": "xAI (Grok)",
+      "fallbackBaseUrl": "https://api.x.ai/v1",
+      "preferredModels": [
+        "grok-4.3",
+        "grok-4.7",
+        "grok-4.6"
+      ],
+      "useJsonMode": true
+    },
+    {
+      "id": "mistral",
+      "modelsDevId": "mistral",
+      "name": "Mistral AI",
+      "fallbackBaseUrl": "https://api.mistral.ai/v1",
+      "preferredModels": [
+        "mistral-small-latest",
+        "mistral-small-2603",
+        "mistral-large-latest"
+      ],
+      "useJsonMode": true
+    }
+  ],
+  "whitelistOnlyProviders": [
+    {
+      "modelsDevId": "togetherai",
+      "fallbackOrigin": "https://api.together.xyz/"
+    },
+    {
+      "modelsDevId": "fireworks-ai",
+      "fallbackOrigin": "https://api.fireworks.ai/"
+    },
+    {
+      "modelsDevId": "perplexity-agent",
+      "fallbackOrigin": "https://api.perplexity.ai/"
+    },
+    {
+      "modelsDevId": "cerebras",
+      "fallbackOrigin": "https://api.cerebras.ai/"
+    },
+    {
+      "modelsDevId": "nvidia",
+      "fallbackOrigin": "https://integrate.api.nvidia.com/"
+    },
+    {
+      "modelsDevId": "deepinfra",
+      "fallbackOrigin": "https://api.deepinfra.com/"
+    },
+    {
+      "modelsDevId": "huggingface",
+      "fallbackOrigin": "https://router.huggingface.co/"
+    },
+    {
+      "modelsDevId": "302ai",
+      "fallbackOrigin": "https://api.302.ai/"
+    },
+    {
+      "modelsDevId": "aihubmix",
+      "fallbackOrigin": "https://aihubmix.com/"
+    },
+    {
+      "modelsDevId": "novita-ai",
+      "fallbackOrigin": "https://api.novita.ai/"
+    },
+    {
+      "modelsDevId": "poe",
+      "fallbackOrigin": "https://api.poe.com/"
+    },
+    {
+      "modelsDevId": "cohere",
+      "fallbackOrigin": "https://api.cohere.com/"
+    },
+    {
+      "modelsDevId": "alibaba-coding-plan-cn"
+    },
+    {
+      "modelsDevId": "alibaba-coding-plan"
+    },
+    {
+      "modelsDevId": "alibaba-token-plan-cn"
+    },
+    {
+      "modelsDevId": "alibaba-token-plan"
+    },
+    {
+      "modelsDevId": "volcengine-coding-plan"
+    },
+    {
+      "modelsDevId": "zhipuai-coding-plan"
+    },
+    {
+      "modelsDevId": "zai-coding-plan"
+    },
+    {
+      "modelsDevId": "kimi-code-plan-cn"
+    },
+    {
+      "modelsDevId": "kimi-code-plan-global"
+    },
+    {
+      "modelsDevId": "tencent-tokenhub"
+    },
+    {
+      "modelsDevId": "tencent-token-plan-intl"
+    },
+    {
+      "modelsDevId": "tencent-coding-plan"
+    },
+    {
+      "modelsDevId": "stepfun"
+    },
+    {
+      "modelsDevId": "stepfun-ai"
+    },
+    {
+      "modelsDevId": "minimax"
+    },
+    {
+      "modelsDevId": "minimax-cn"
+    },
+    {
+      "modelsDevId": "modelscope"
+    }
+  ],
+  "extraWhitelistOrigins": [
+    "https://api.minimaxi.com/"
+  ]
+}

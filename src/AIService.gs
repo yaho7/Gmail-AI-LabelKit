@@ -30,6 +30,24 @@ var AIService = (function () {
     return statusCode === 301 || statusCode === 302 || statusCode === 303 || statusCode === 307 || statusCode === 308;
   }
 
+  function classifyFetchException(netErr, fallbackMessage) {
+    var rawMsg = netErr && netErr.message ? String(netErr.message) : String(netErr || '');
+    if (/whitelist|urlFetchWhitelist|not allowed by manifest/i.test(rawMsg)) {
+      return {
+        code: 'url_not_whitelisted',
+        retryable: false,
+        statusCode: 0,
+        message: '该 API 域名不在 Marketplace 官方白名单内，请改用内置官方服务商或 GitHub 开源自部署版 / API host is not in the Marketplace whitelist; use a built-in provider or self-host.'
+      };
+    }
+    return {
+      code: 'network_error',
+      retryable: true,
+      statusCode: 0,
+      message: fallbackMessage || ('网络请求失败 / Network error: ' + AppLogger.sanitizeText(rawMsg, 120))
+    };
+  }
+
   function classifyHttpError(statusCode, bodyText) {
     var safeDetail = AppLogger.sanitizeText(String(bodyText || ''), 180);
     if (isRedirectStatus(statusCode)) {
@@ -254,12 +272,7 @@ var AIService = (function () {
     } catch (netErr) {
       return {
         ok: false,
-        error: {
-          code: 'network_error',
-          retryable: true,
-          statusCode: 0,
-          message: '网络请求失败 / Network error: ' + AppLogger.sanitizeText(netErr && netErr.message ? netErr.message : String(netErr), 120)
-        },
+        error: classifyFetchException(netErr),
         durationMs: Date.now() - started
       };
     }
@@ -453,11 +466,13 @@ var AIService = (function () {
         muteHttpExceptions: true
       });
     } catch (netErr) {
+      var fetchErr = classifyFetchException(netErr, '获取模型列表网络异常 / Network error fetching models.');
       return {
         ok: false,
         unsupported: false,
         models: [],
-        message: '获取模型列表网络异常 / Network error fetching models.'
+        code: fetchErr.code,
+        message: fetchErr.message
       };
     }
 
