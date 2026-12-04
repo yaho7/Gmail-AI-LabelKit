@@ -232,13 +232,14 @@ var GmailService = (function () {
       modified: true,
       addLabelIds: safeAdd,
       removeLabelIds: safeRemove,
+      resultingLabelIds: (updated && Array.isArray(updated.labelIds)) ? updated.labelIds : null,
       message: updated
     };
   }
 
   /**
    * Moves an entire Gmail thread between native category tabs (strictly restricted to CATEGORY_* labels).
-   * Gmail UI renders inbox tabs at the thread level, so syncing the thread ensures the conversation moves reliably.
+   * Always removes ALL other CATEGORY_* labels atomically so every message in the thread moves cleanly.
    */
   function modifyThreadCategory(threadId, addCategoryId, removeCategoryIds) {
     if (!threadId) return { modified: false };
@@ -246,19 +247,16 @@ var GmailService = (function () {
     var safeAdd = (addId && GMAIL_CATEGORY_LABEL_IDS.indexOf(addId) !== -1 && addId !== 'CATEGORY_PERSONAL')
       ? [addId]
       : [];
-    var safeRemove = [];
-    if (Array.isArray(removeCategoryIds)) {
-      for (var i = 0; i < removeCategoryIds.length; i++) {
-        var rid = String(removeCategoryIds[i] || '').trim();
-        if (rid && rid !== addId && GMAIL_CATEGORY_LABEL_IDS.indexOf(rid) !== -1 && safeRemove.indexOf(rid) === -1) {
-          safeRemove.push(rid);
-        }
-      }
-    }
     if (safeAdd.length === 0) return { modified: false };
 
-    var body = { addLabelIds: safeAdd };
-    if (safeRemove.length > 0) body.removeLabelIds = safeRemove;
+    // Remove every OTHER CATEGORY_* label across the whole thread so no stale message keeps the thread in Primary
+    var safeRemove = [];
+    for (var i = 0; i < GMAIL_CATEGORY_LABEL_IDS.length; i++) {
+      var cid = GMAIL_CATEGORY_LABEL_IDS[i];
+      if (cid !== addId) safeRemove.push(cid);
+    }
+
+    var body = { addLabelIds: safeAdd, removeLabelIds: safeRemove };
     var updated = Gmail.Users.Threads.modify(body, 'me', String(threadId));
     return {
       modified: true,

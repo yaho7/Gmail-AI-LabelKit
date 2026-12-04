@@ -483,10 +483,11 @@ var RuleEngine = (function () {
     var categoryRemoveLabelIds = [];
     var gmailCategoryNote = '';
     if (targetGmailCategory && removeLabelIds.indexOf('INBOX') === -1) {
-      if (liveLabelIds.indexOf(targetGmailCategory) === -1 && addLabelIds.indexOf(targetGmailCategory) === -1) {
+      // Always include targetGmailCategory in addLabelIds so Gmail performs an atomic swap even if dual-tagged
+      if (addLabelIds.indexOf(targetGmailCategory) === -1) {
         addLabelIds.push(targetGmailCategory);
-        appliedGmailCategory = targetGmailCategory;
       }
+      appliedGmailCategory = targetGmailCategory;
       for (var gc = 0; gc < ALL_GMAIL_CATEGORIES.length; gc++) {
         var existingCat = ALL_GMAIL_CATEGORIES[gc];
         if (existingCat === targetGmailCategory) continue;
@@ -498,7 +499,6 @@ var RuleEngine = (function () {
           if (categoryRemoveLabelIds.indexOf(existingCat) === -1) {
             categoryRemoveLabelIds.push(existingCat);
           }
-          appliedGmailCategory = targetGmailCategory;
         }
       }
     } else if (!targetGmailCategory && liveLabelIds.indexOf('INBOX') !== -1 && removeLabelIds.indexOf('INBOX') === -1) {

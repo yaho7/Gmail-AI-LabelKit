@@ -84,6 +84,9 @@ var I18n = (function () {
       gmailCatNoteAlreadyInTab: '该邮件已带有 Gmail「{cat}」标记；若仍在「主要」中显示，请在 Gmail 网页版「设置 → 收件箱 → 分类」中开启「{cat}」页签',
       gmailCatNoteMixedLabels: '邮件同时命中多个分类标签，保守保留在「主要」',
       gmailCatNoteTabDisabled: '未勾选开启「{cat}」页签，已保留在「主要」',
+      gmailCatNoteUnchangedByGmail: 'Gmail 服务端未变更该邮件的原生分类（当前实际标记：{actual}），可能受星标/过滤器或 Gmail 内置规则限制',
+      syncGmailCatUnchangedSuffix: '，另有 {n} 封被 Gmail 服务端保留在原分类',
+      ctxLiveGmailTabLabel: 'Gmail 实际分类：{tabs}',
       // Onboarding (3 steps)
       onboardTitle: '欢迎使用 AI LabelKit',
       onboardSubtitle: 'Smart Labels. Clean Inbox.',
@@ -416,6 +419,9 @@ var I18n = (function () {
       gmailCatNoteAlreadyInTab: 'Email already carries Gmail {cat}; if it still shows in Primary, enable the {cat} tab in Gmail Settings → Inbox → Categories',
       gmailCatNoteMixedLabels: 'Matched multiple labels; kept conservatively in Primary',
       gmailCatNoteTabDisabled: '{cat} tab is unchecked in settings; kept in Primary',
+      gmailCatNoteUnchangedByGmail: 'Gmail server kept this email in its original tab (current server labels: {actual})',
+      syncGmailCatUnchangedSuffix: ', {n} kept in original tab by Gmail server',
+      ctxLiveGmailTabLabel: 'Gmail tab: {tabs}',
       // Onboarding (3 steps)
       onboardTitle: 'Welcome to AI LabelKit',
       onboardSubtitle: 'Smart Labels. Clean Inbox.',
@@ -753,12 +759,14 @@ var I18n = (function () {
 
   function formatGmailCategoryPlainName(catId, lang) {
     var mapZh = {
+      CATEGORY_PERSONAL: '主要',
       CATEGORY_PROMOTIONS: '推广',
       CATEGORY_SOCIAL: '社交',
       CATEGORY_UPDATES: '动态',
       CATEGORY_FORUMS: '论坛'
     };
     var mapEn = {
+      CATEGORY_PERSONAL: 'Primary',
       CATEGORY_PROMOTIONS: 'Promotions',
       CATEGORY_SOCIAL: 'Social',
       CATEGORY_UPDATES: 'Updates',

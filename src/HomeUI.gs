@@ -297,6 +297,7 @@ var HomeUI = (function () {
     var from = '';
     var existingNames = [];
     var existingLabelsHtml = '';
+    var liveCategoryNames = [];
     var hasAiSkip = false;
     var isArchived = false;
     var skippedCategoryId = '';
@@ -312,6 +313,12 @@ var HomeUI = (function () {
       isArchived = msgLabelIds.indexOf('INBOX') === -1;
       var catSkipInfo = RuleEngine.getGmailCategorySkipInfo(msgLabelIds, cfg);
       skippedCategoryId = catSkipInfo.skipped ? catSkipInfo.categoryId : '';
+      for (var lc = 0; lc < msgLabelIds.length; lc++) {
+        if (String(msgLabelIds[lc]).indexOf('CATEGORY_') === 0) {
+          var cName = I18n.formatGmailCategoryPlainName(msgLabelIds[lc], lang);
+          if (cName && liveCategoryNames.indexOf(cName) === -1) liveCategoryNames.push(cName);
+        }
+      }
 
       var userLabelIds = LabelManager.getUserContentLabelIds(msgLabelIds, labelContext, cfg);
       hasUserContentLabel = userLabelIds.length > 0;
@@ -355,12 +362,17 @@ var HomeUI = (function () {
       nativeStatusHtml = UITheme.statusBadge('muted', t('ctxReadyForAi'));
     }
 
+    var liveTabSub = liveCategoryNames.length > 0
+      ? t('ctxLiveGmailTabLabel', { tabs: liveCategoryNames.join(' / ') })
+      : '';
+    var combinedSubtext = [statusSubtext, liveTabSub].filter(Boolean).join(' · ');
+
     var statusRow = CardService.newDecoratedText()
       .setTopLabel(t('contextStatusLabel'))
       .setText(nativeStatusHtml)
       .setWrapText(true);
-    if (statusSubtext) {
-      statusRow.setBottomLabel(statusSubtext);
+    if (combinedSubtext) {
+      statusRow.setBottomLabel(combinedSubtext);
     }
 
     var mailSection = CardService.newCardSection()
@@ -514,6 +526,12 @@ var HomeUI = (function () {
         if (disabledCat) {
           sec.addWidget(UITheme.noticeBanner('info', t('gmailCatNoteTabDisabled', { cat: disabledCat })));
         }
+      } else if (result.gmailCategoryNote.indexOf('gmail_unchanged:') === 0) {
+        var rawActual = result.gmailCategoryNote.slice('gmail_unchanged:'.length);
+        var actualNames = rawActual.split(',').map(function (cid) {
+          return I18n.formatGmailCategoryPlainName(cid.trim(), lang) || cid.trim();
+        }).filter(Boolean).join(' / ');
+        sec.addWidget(UITheme.noticeBanner('warning', t('gmailCatNoteUnchangedByGmail', { actual: actualNames || rawActual })));
       }
     }
 

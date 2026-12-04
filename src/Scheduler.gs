@@ -352,7 +352,27 @@ var Scheduler = (function () {
               resolution.categoryRemoveLabelIds || ['CATEGORY_PERSONAL']
             );
           } catch (threadCatErr) {
-            // Message-level modify already succeeded; ignore thread-level fallback error
+            AppLogger.warn('thread_category_sync_failed', {
+              messageId: messageId,
+              outcome: 'thread_category_sync_failed',
+              error: String(threadCatErr && threadCatErr.message ? threadCatErr.message : threadCatErr)
+            });
+          }
+        }
+        // Honestly verify whether Gmail server actually applied the target category and removed CATEGORY_PERSONAL
+        if (resolution.appliedGmailCategory && modifyResult && Array.isArray(modifyResult.resultingLabelIds)) {
+          var afterIds = modifyResult.resultingLabelIds;
+          var hasTargetNow = afterIds.indexOf(resolution.appliedGmailCategory) !== -1;
+          var stillHasPrimary = afterIds.indexOf('CATEGORY_PERSONAL') !== -1;
+          if (!hasTargetNow || stillHasPrimary) {
+            var actualCats = afterIds.filter(function (id) { return String(id).indexOf('CATEGORY_') === 0; });
+            AppLogger.warn('gmail_category_unchanged', {
+              messageId: messageId,
+              outcome: 'gmail_category_unchanged',
+              reason: 'wanted=' + resolution.appliedGmailCategory + ', actual=' + (actualCats.join(',') || 'none')
+            });
+            resolution.gmailCategoryNote = 'gmail_unchanged:' + (actualCats.join(',') || 'none');
+            resolution.appliedGmailCategory = '';
           }
         }
       }
@@ -1026,6 +1046,7 @@ var Scheduler = (function () {
       var moved = 0;
       var skipped = 0;
       var skippedConflict = 0;
+      var unchangedByGmail = 0;
       var hasMore = false;
 
       for (var t = 0; t < targetLabels.length; t++) {
@@ -1119,12 +1140,23 @@ var Scheduler = (function () {
           }
 
           if (!effectiveDryRun) {
-            GmailService.modifyMessage(mid, [targetCat], removeCats);
+            var syncModRes = GmailService.modifyMessage(mid, [targetCat], removeCats);
             if (liveMsg.threadId) {
               try {
                 GmailService.modifyThreadCategory(liveMsg.threadId, targetCat, removeCats);
               } catch (threadErr) {
-                // Message-level move already succeeded
+                AppLogger.warn('thread_category_sync_failed', {
+                  messageId: mid,
+                  outcome: 'thread_category_sync_failed',
+                  error: String(threadErr && threadErr.message ? threadErr.message : threadErr)
+                });
+              }
+            }
+            if (syncModRes && Array.isArray(syncModRes.resultingLabelIds)) {
+              var syncAfter = syncModRes.resultingLabelIds;
+              if (syncAfter.indexOf(targetCat) === -1 || syncAfter.indexOf('CATEGORY_PERSONAL') !== -1) {
+                unchangedByGmail++;
+                continue;
               }
             }
           }
@@ -1155,7 +1187,9 @@ var Scheduler = (function () {
 
       AppLogger.info('sync_gmail_categories', {
         outcome: effectiveDryRun ? 'dry_run:sync_gmail_categories' : 'sync_gmail_categories',
-        reason: 'moved=' + moved + ', skipped=' + skipped + ', conflict=' + skippedConflict + (alreadyInTargetTab ? ', already_in_tab=' + sampleTargetCategory : ''),
+        reason: 'moved=' + moved + ', skipped=' + skipped + ', conflict=' + skippedConflict +
+          (unchangedByGmail > 0 ? ', gmail_unchanged=' + unchangedByGmail : '') +
+          (alreadyInTargetTab ? ', already_in_tab=' + sampleTargetCategory : ''),
         tokens: 0,
         usageSource: 'local',
         durationMs: Date.now() - started,
@@ -1169,6 +1203,7 @@ var Scheduler = (function () {
         moved: moved,
         skipped: skipped,
         skippedConflict: skippedConflict,
+        unchangedByGmail: unchangedByGmail,
         alreadyInTargetTab: alreadyInTargetTab,
         sampleTargetCategory: sampleTargetCategory,
         hasMore: hasMore,

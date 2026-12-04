@@ -764,9 +764,9 @@ function formatSyncGmailCategoriesBanner(res, lang) {
   if (res.status === 'no_bound_labels') {
     return { kind: 'warning', text: I18n.t('syncGmailCatNoBound', lang) };
   }
-  if (res.moved === 0 && res.skippedConflict === 0) {
+  if (res.moved === 0 && res.skippedConflict === 0 && !res.unchangedByGmail) {
     if (res.alreadyInTargetTab && res.sampleTargetCategory) {
-      var catShort = I18n.formatGmailCategoryShort(res.sampleTargetCategory, lang);
+      var catShort = I18n.formatGmailCategoryPlainName(res.sampleTargetCategory, lang) || I18n.formatGmailCategoryShort(res.sampleTargetCategory, lang);
       return { kind: 'info', text: I18n.t('syncGmailCatAlreadyInTab', lang, { cat: catShort }) };
     }
     return { kind: 'info', text: I18n.t('syncGmailCatNoneFound', lang) };
@@ -776,10 +776,13 @@ function formatSyncGmailCategoriesBanner(res, lang) {
   if (res.skippedConflict > 0) {
     text += I18n.t('syncGmailCatConflictSuffix', lang, { n: res.skippedConflict });
   }
+  if (res.unchangedByGmail > 0) {
+    text += I18n.t('syncGmailCatUnchangedSuffix', lang, { n: res.unchangedByGmail });
+  }
   if (res.hasMore) {
     text += I18n.t('syncGmailCatMoreSuffix', lang);
   }
-  return { kind: res.dryRun ? 'info' : 'success', text: text };
+  return { kind: res.unchangedByGmail > 0 && res.moved === 0 ? 'warning' : (res.dryRun ? 'info' : 'success'), text: text };
 }
 
 function onSyncLabelGmailCategoryAction(e) {
@@ -791,22 +794,28 @@ function onSyncLabelGmailCategoryAction(e) {
 
   var res = Scheduler.syncLabeledEmailsToGmailCategories({ gmailLabelId: gmailLabelId });
   var banner = formatSyncGmailCategoriesBanner(res, lang);
-  return CardService.newActionResponseBuilder()
+  var builder = CardService.newActionResponseBuilder()
     .setNavigation(CardService.newNavigation().updateCard(
       LabelsUI.buildLabelDetailCard(gmailLabelId, lang, returnFilter, returnPage, banner)
-    ))
-    .build();
+    ));
+  if (res && res.moved > 0 && !res.dryRun) {
+    builder.setStateChanged(true);
+  }
+  return builder.build();
 }
 
 function onSyncAllGmailCategoriesAction(e) {
   var lang = I18n.resolveLanguage(e);
   var res = Scheduler.syncLabeledEmailsToGmailCategories({});
   var banner = formatSyncGmailCategoriesBanner(res, lang);
-  return CardService.newActionResponseBuilder()
+  var builder = CardService.newActionResponseBuilder()
     .setNavigation(CardService.newNavigation().updateCard(
       SettingsUI.buildPrivacySecurityCard(lang, banner)
-    ))
-    .build();
+    ));
+  if (res && res.moved > 0 && !res.dryRun) {
+    builder.setStateChanged(true);
+  }
+  return builder.build();
 }
 
 // --- Advanced Tool: Historical Batch ---
