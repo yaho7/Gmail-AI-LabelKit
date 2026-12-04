@@ -764,6 +764,10 @@ function formatSyncGmailCategoriesBanner(res, lang) {
     return { kind: 'warning', text: I18n.t('syncGmailCatNoBound', lang) };
   }
   if (res.moved === 0 && res.skippedConflict === 0) {
+    if (res.alreadyInTargetTab && res.sampleTargetCategory) {
+      var catShort = I18n.formatGmailCategoryShort(res.sampleTargetCategory, lang);
+      return { kind: 'info', text: I18n.t('syncGmailCatAlreadyInTab', lang, { cat: catShort }) };
+    }
     return { kind: 'info', text: I18n.t('syncGmailCatNoneFound', lang) };
   }
   var baseKey = res.dryRun ? 'syncGmailCatDryRunDone' : 'syncGmailCatDone';

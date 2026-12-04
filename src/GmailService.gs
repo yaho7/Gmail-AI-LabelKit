@@ -145,13 +145,19 @@ var GmailService = (function () {
     }
   }
 
-  function listMessages(query, maxResults, pageToken) {
+  function listMessages(query, maxResults, pageToken, labelIds) {
     var opts = {
-      q: String(query || '').trim(),
       maxResults: Math.min(Math.max(parseInt(maxResults, 10) || 20, 1), 100)
     };
+    var cleanQuery = String(query || '').trim();
+    if (cleanQuery) {
+      opts.q = cleanQuery;
+    }
     if (pageToken) {
       opts.pageToken = pageToken;
+    }
+    if (Array.isArray(labelIds) && labelIds.length > 0) {
+      opts.labelIds = labelIds;
     }
     var resp = Gmail.Users.Messages.list('me', opts);
     return {

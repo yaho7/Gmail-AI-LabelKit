@@ -122,7 +122,7 @@ var RuleEngine = (function () {
           // Mixed bound + unbound labels -> conservative, stay in Primary
           return '';
         }
-        if (liveLabelIds.indexOf(target) !== -1) {
+        if (liveLabelIds.indexOf(target) !== -1 && !hasPrimary) {
           return '';
         }
         return target;
@@ -136,7 +136,7 @@ var RuleEngine = (function () {
       ? classification.gmail_category.trim().toUpperCase()
       : '';
     if (!aiCat || activeTabs.indexOf(aiCat) === -1) return '';
-    if (liveLabelIds.indexOf(aiCat) !== -1) return '';
+    if (liveLabelIds.indexOf(aiCat) !== -1 && !hasPrimary) return '';
 
     // Avoid bouncing an email already sitting in a different enabled non-Primary tab unless it is in Primary or manually triggered
     if (!isManual && !hasPrimary) {

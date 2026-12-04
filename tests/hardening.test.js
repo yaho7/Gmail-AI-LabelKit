@@ -1087,4 +1087,25 @@ test('H19: Manual 0-token sync moves previously labeled inbox emails to bound Gm
   assert.equal(env.state.urlFetchCalls.length, 0);
   assert.ok(env.state.messages.m_old_notif_1.labelIds.includes('CATEGORY_UPDATES'));
   assert.ok(!env.state.messages.m_old_notif_1.labelIds.includes('CATEGORY_PERSONAL'));
+
+  // 5. Dual-category email carrying BOTH CATEGORY_PERSONAL and CATEGORY_UPDATES alongside Notifications -> still removes CATEGORY_PERSONAL!
+  env.makeMessage({
+    id: 'm_old_notif_dual',
+    threadId: 'th_old_notif_dual',
+    subject: 'Dual Category System Notice',
+    bodyText: 'Status update',
+    labelIds: ['INBOX', 'CATEGORY_PERSONAL', 'CATEGORY_UPDATES', notifLabel.gmailLabelId]
+  });
+  const dualRes = env.ctx.Scheduler.syncLabeledEmailsToGmailCategories({ gmailLabelId: notifLabel.gmailLabelId });
+  assert.equal(dualRes.moved, 1);
+  assert.ok(env.state.messages.m_old_notif_dual.labelIds.includes('CATEGORY_UPDATES'));
+  assert.ok(!env.state.messages.m_old_notif_dual.labelIds.includes('CATEGORY_PERSONAL'));
+
+  // 6. Running sync again when all Notifications inbox emails already carry CATEGORY_UPDATES -> reports alreadyInTargetTab with helpful Gmail tab hint
+  const againResp = env.ctx.onSyncLabelGmailCategoryAction({
+    commonEventObject: { userLocale: 'zh-CN' },
+    parameters: { gmailLabelId: notifLabel.gmailLabelId, filter: 'all', page: '0' }
+  });
+  assert.ok(againResp.navigation.updateCard.sections[0].widgets[0].text.includes('动态'));
+  assert.ok(againResp.navigation.updateCard.sections[0].widgets[0].text.includes('收件箱'));
 });

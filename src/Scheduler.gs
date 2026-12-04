@@ -1032,14 +1032,11 @@ var Scheduler = (function () {
         }
         var targetLbl = targetLabels[t];
         var targetCat = String(targetLbl.gmailCategory);
-        var liveLbl = labelContext.byId[targetLbl.gmailLabelId];
-        var labelNameForQuery = (liveLbl && liveLbl.name) || targetLbl.name || '';
-        if (!labelNameForQuery) continue;
 
-        var escapedName = String(labelNameForQuery).replace(/"/g, '\\"');
-        var query = 'in:inbox label:"' + escapedName + '" ' + excludeTokenMap[targetCat];
+        // Use exact immutable Gmail Label IDs (immune to emojis/spaces/renames) + catch emails with BOTH Primary & target category
+        var query = '(category:primary OR ' + excludeTokenMap[targetCat] + ')';
         var remaining = maxMessages - checked;
-        var listRes = GmailService.listMessages(query, Math.min(remaining, 50), '');
+        var listRes = GmailService.listMessages(query, Math.min(remaining, 50), '', ['INBOX', targetLbl.gmailLabelId]);
         var items = (listRes && Array.isArray(listRes.messages)) ? listRes.messages : [];
         if (listRes && listRes.nextPageToken) {
           hasMore = true;
@@ -1064,7 +1061,11 @@ var Scheduler = (function () {
           if (liveIds.indexOf('INBOX') === -1 || liveIds.indexOf('TRASH') !== -1 || liveIds.indexOf('SPAM') !== -1 || liveIds.indexOf('DRAFT') !== -1) {
             continue;
           }
-          if (liveIds.indexOf(targetLbl.gmailLabelId) === -1 || liveIds.indexOf(targetCat) !== -1) {
+          var hasPrimary = liveIds.indexOf('CATEGORY_PERSONAL') !== -1;
+          if (liveIds.indexOf(targetLbl.gmailLabelId) === -1) {
+            continue;
+          }
+          if (liveIds.indexOf(targetCat) !== -1 && !hasPrimary) {
             continue;
           }
 
@@ -1128,9 +1129,30 @@ var Scheduler = (function () {
         }
       }
 
+      // If nothing needed moving, quickly check whether inbox emails with these labels ALREADY carry the target Gmail category
+      // (a common reason emails still appear in Primary is that the user hasn't enabled the Updates/Forums tab in Gmail Inbox settings!)
+      var alreadyInTargetTab = false;
+      var sampleTargetCategory = '';
+      if (moved === 0 && skippedConflict === 0) {
+        for (var p = 0; p < targetLabels.length; p++) {
+          var pLbl = targetLabels[p];
+          var pCat = String(pLbl.gmailCategory);
+          try {
+            var probe = GmailService.listMessages('', 1, '', ['INBOX', pLbl.gmailLabelId, pCat]);
+            if (probe && Array.isArray(probe.messages) && probe.messages.length > 0) {
+              alreadyInTargetTab = true;
+              sampleTargetCategory = pCat;
+              break;
+            }
+          } catch (probeErr) {
+            // ignore probe error
+          }
+        }
+      }
+
       AppLogger.info('sync_gmail_categories', {
         outcome: effectiveDryRun ? 'dry_run:sync_gmail_categories' : 'sync_gmail_categories',
-        reason: 'moved=' + moved + ', skipped=' + skipped + ', conflict=' + skippedConflict,
+        reason: 'moved=' + moved + ', skipped=' + skipped + ', conflict=' + skippedConflict + (alreadyInTargetTab ? ', already_in_tab=' + sampleTargetCategory : ''),
         tokens: 0,
         usageSource: 'local',
         durationMs: Date.now() - started,
@@ -1144,6 +1166,8 @@ var Scheduler = (function () {
         moved: moved,
         skipped: skipped,
         skippedConflict: skippedConflict,
+        alreadyInTargetTab: alreadyInTargetTab,
+        sampleTargetCategory: sampleTargetCategory,
         hasMore: hasMore,
         targetLabels: targetLabels.length,
         durationMs: Date.now() - started

@@ -268,9 +268,15 @@ function createGasEnv(options = {}) {
       },
       Messages: {
         list: (_userId, opts) => {
-          const ids = Object.keys(state.messages);
-          const max = opts.maxResults || 20;
-          const start = opts.pageToken ? parseInt(opts.pageToken, 10) : 0;
+          let ids = Object.keys(state.messages);
+          if (opts && Array.isArray(opts.labelIds) && opts.labelIds.length > 0) {
+            ids = ids.filter((id) => {
+              const lbls = (state.messages[id] && state.messages[id].labelIds) || [];
+              return opts.labelIds.every((req) => lbls.includes(req));
+            });
+          }
+          const max = (opts && opts.maxResults) || 20;
+          const start = (opts && opts.pageToken) ? parseInt(opts.pageToken, 10) : 0;
           const slice = ids.slice(start, start + max);
           const next = (start + max) < ids.length ? String(start + max) : undefined;
           return {
