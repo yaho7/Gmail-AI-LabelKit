@@ -1108,4 +1108,41 @@ test('H19: Manual 0-token sync moves previously labeled inbox emails to bound Gm
   });
   assert.ok(againResp.navigation.updateCard.sections[0].widgets[0].text.includes('动态'));
   assert.ok(againResp.navigation.updateCard.sections[0].widgets[0].text.includes('收件箱'));
+
+  // 7. Legacy saved config where notifications had stale gmailCategory:'' (without gmailCategoryExplicitNone) auto-migrates to CATEGORY_UPDATES
+  const rawCfg = env.ctx.StateManager.readChunkedJson('ALK_CONFIG_V1', {});
+  rawCfg.labels = rawCfg.labels.map((l) => (l.key === 'notifications' ? { ...l, gmailCategory: '', gmailCategoryExplicitNone: false } : l));
+  env.ctx.StateManager.writeChunkedJson('ALK_CONFIG_V1', rawCfg);
+  const migratedNotif = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'notifications');
+  assert.equal(migratedNotif.gmailCategory, 'CATEGORY_UPDATES');
+
+  // 8. Readable protection reasons & gmailCategoryNote are surfaced clearly on contextual card
+  env.state.urlFetchHandler = () => ({
+    statusCode: 200,
+    body: {
+      choices: [{ message: { content: JSON.stringify({
+        label_ids: [notifLabel.gmailLabelId],
+        gmail_category: 'CATEGORY_UPDATES',
+        priority: 'normal',
+        requires_action: true,
+        requires_reply: false,
+        requires_attention: true,
+        uncertain: false,
+        reason: '需要用户确认的系统通知'
+      }) } }]
+    }
+  });
+  env.makeMessage({
+    id: 'm_notif_reason_card',
+    threadId: 'th_notif_reason_card',
+    subject: '请确认您的账户设置',
+    bodyText: '请在控制台确认新的回调设置',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_PERSONAL']
+  });
+  const ctxActionResp = env.ctx.onManualClassifyMessage({
+    commonEventObject: { userLocale: 'zh-CN' },
+    parameters: { messageId: 'm_notif_reason_card', dryRun: 'false' }
+  });
+  const cardTexts = ctxActionResp.navigation.updateCard.sections.flatMap((s) => (s.widgets || []).map((w) => w.text || '')).join('\n');
+  assert.ok(cardTexts.includes('需处理'), 'Warning banner should include readable protection reason');
 });

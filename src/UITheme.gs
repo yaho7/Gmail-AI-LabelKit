@@ -220,7 +220,7 @@ var UITheme = (function () {
     function tabBtn(tabId, text, fnName) {
       var btn = CardService.newTextButton()
         .setText(text)
-        .setOnClickAction(CardService.newAction().setFunctionName(fnName));
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName(fnName));
       if (activeTab === tabId) {
         btn.setTextButtonStyle(CardService.TextButtonStyle.FILLED)
           .setBackgroundColor(COLORS.PRIMARY);
@@ -264,7 +264,7 @@ var UITheme = (function () {
   }
 
   function navListItem(title, subtitle, iconEnum, fnName, params) {
-    var action = CardService.newAction().setFunctionName(fnName);
+    var action = CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName(fnName);
     if (params) action.setParameters(params);
     var w = CardService.newDecoratedText()
       .setText(bold(title))

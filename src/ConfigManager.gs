@@ -231,7 +231,7 @@ var ConfigManager = (function () {
     merged.apiHealth = Object.assign({}, defaults.apiHealth, saved.apiHealth || {});
     merged.backupApi = Object.assign({}, defaults.backupApi, saved.backupApi || {});
     merged.labels = Array.isArray(saved.labels) ? saved.labels.map(function (l) {
-      if (l && typeof l === 'object' && l.gmailCategory === undefined) {
+      if (l && typeof l === 'object' && (!l.gmailCategory) && !l.gmailCategoryExplicitNone) {
         if (l.key === 'promotions') return Object.assign({}, l, { gmailCategory: 'CATEGORY_PROMOTIONS' });
         if (l.key === 'notifications') return Object.assign({}, l, { gmailCategory: 'CATEGORY_UPDATES' });
       }
@@ -345,15 +345,19 @@ var ConfigManager = (function () {
           var level = ALLOWED_AUTOMATION_LEVELS.indexOf(l.automationLevel) !== -1
             ? l.automationLevel
             : 'label_only';
+          var gmailCatExplicitNone = Boolean(l.gmailCategoryExplicitNone);
           var gmailCat = '';
-          if (l.gmailCategory !== undefined && l.gmailCategory !== null) {
+          if (l.gmailCategory !== undefined && l.gmailCategory !== null && String(l.gmailCategory) !== '') {
             gmailCat = ALLOWED_GMAIL_CATEGORIES.indexOf(String(l.gmailCategory)) !== -1
               ? String(l.gmailCategory)
               : '';
-          } else if (l.key === 'promotions') {
-            gmailCat = 'CATEGORY_PROMOTIONS';
-          } else if (l.key === 'notifications') {
-            gmailCat = 'CATEGORY_UPDATES';
+            if (gmailCat) gmailCatExplicitNone = false;
+          } else if (!gmailCatExplicitNone) {
+            if (l.key === 'promotions') {
+              gmailCat = 'CATEGORY_PROMOTIONS';
+            } else if (l.key === 'notifications') {
+              gmailCat = 'CATEGORY_UPDATES';
+            }
           }
           return {
             key: String(l.key || l.gmailLabelId),
@@ -365,6 +369,7 @@ var ConfigManager = (function () {
             enabled: Boolean(l.enabled),
             automationLevel: level,
             gmailCategory: gmailCat,
+            gmailCategoryExplicitNone: gmailCatExplicitNone,
             isDefault: Boolean(l.isDefault),
             protectedCategory: Boolean(l.protectedCategory),
             colorBg: l.colorBg ? String(l.colorBg) : '',

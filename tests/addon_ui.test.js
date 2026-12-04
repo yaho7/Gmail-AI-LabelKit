@@ -175,6 +175,11 @@ test('UI 2.0 Integrity: Every CardService callback and appsscript.json trigger f
 
   for (const file of uiFiles) {
     const content = fs.readFileSync(path.join(srcDir, file), 'utf8');
+    // Every CardService.newAction() must enable SPINNER load indicator for mobile & desktop feedback
+    const rawActions = content.match(/CardService\.newAction\(\)/g) || [];
+    const spinnerActions = content.match(/CardService\.newAction\(\)\.setLoadIndicator\(CardService\.LoadIndicator\.SPINNER\)/g) || [];
+    assert.equal(spinnerActions.length, rawActions.length, `All CardService.newAction() in ${file} must set LoadIndicator.SPINNER`);
+
     const re = /setFunctionName\(\s*'([^']+)'\s*\)/g;
     let m;
     while ((m = re.exec(content)) !== null) {

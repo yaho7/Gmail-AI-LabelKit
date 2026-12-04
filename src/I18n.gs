@@ -80,6 +80,10 @@ var I18n = (function () {
       manualResultTitle: '本次分析结果',
       manualNoMatch: '未匹配到明确标签，已保留在收件箱',
       manualProtected: '安全规则已生效：仅添加标签，未执行已读或归档',
+      manualProtectedWithReasons: '安全规则已生效（{reasons}）：仅添加标签，未执行已读或归档',
+      gmailCatNoteAlreadyInTab: '该邮件已带有 Gmail「{cat}」标记；若仍在「主要」中显示，请在 Gmail 网页版「设置 → 收件箱 → 分类」中开启「{cat}」页签',
+      gmailCatNoteMixedLabels: '邮件同时命中多个分类标签，保守保留在「主要」',
+      gmailCatNoteTabDisabled: '未勾选开启「{cat}」页签，已保留在「主要」',
       // Onboarding (3 steps)
       onboardTitle: '欢迎使用 AI LabelKit',
       onboardSubtitle: 'Smart Labels. Clean Inbox.',
@@ -408,6 +412,10 @@ var I18n = (function () {
       manualResultTitle: 'Analysis Result',
       manualNoMatch: 'No clear label matched; kept in Inbox',
       manualProtected: 'Safety guard active: label only, no auto-read or archive',
+      manualProtectedWithReasons: 'Safety guard active ({reasons}): label only, no auto-read or archive',
+      gmailCatNoteAlreadyInTab: 'Email already carries Gmail {cat}; if it still shows in Primary, enable the {cat} tab in Gmail Settings → Inbox → Categories',
+      gmailCatNoteMixedLabels: 'Matched multiple labels; kept conservatively in Primary',
+      gmailCatNoteTabDisabled: '{cat} tab is unchecked in settings; kept in Primary',
       // Onboarding (3 steps)
       onboardTitle: 'Welcome to AI LabelKit',
       onboardSubtitle: 'Smart Labels. Clean Inbox.',
@@ -743,23 +751,76 @@ var I18n = (function () {
     return t('gmailCatNone', lang);
   }
 
-  function formatGmailCategoryShort(catId, lang) {
-    if (!catId) return '';
-    var shortMapZh = {
+  function formatGmailCategoryPlainName(catId, lang) {
+    var mapZh = {
       CATEGORY_PROMOTIONS: '推广',
       CATEGORY_SOCIAL: '社交',
       CATEGORY_UPDATES: '动态',
       CATEGORY_FORUMS: '论坛'
     };
-    var shortMapEn = {
+    var mapEn = {
       CATEGORY_PROMOTIONS: 'Promotions',
       CATEGORY_SOCIAL: 'Social',
       CATEGORY_UPDATES: 'Updates',
       CATEGORY_FORUMS: 'Forums'
     };
-    var shortName = lang === 'en' ? (shortMapEn[catId] || '') : (shortMapZh[catId] || '');
+    return lang === 'en' ? (mapEn[catId] || '') : (mapZh[catId] || '');
+  }
+
+  function formatGmailCategoryShort(catId, lang) {
+    if (!catId) return '';
+    var shortName = formatGmailCategoryPlainName(catId, lang);
     if (!shortName) return '';
     return t('gmailCatShortPrefix', lang, { cat: shortName });
+  }
+
+  function formatProtectionReasons(reasons, lang) {
+    if (!Array.isArray(reasons) || reasons.length === 0) return '';
+    var isEn = lang === 'en';
+    var mapZh = {
+      requires_action: '需处理',
+      requires_reply: '需回复',
+      requires_attention: '需留意',
+      high_priority: '高优先级',
+      security_risk: '安全敏感词',
+      payment_or_renewal_due: '付款/续费提醒',
+      service_outage_alert: '故障告警',
+      explicit_deadline: '含截止时间',
+      uncertain_classification: '分类不确定',
+      invalid_ai_schema: 'AI输出不完整',
+      unknown_label_id_dropped: '含无效标签',
+      force_label_only: '强制仅标标签',
+      batch_mode_label_only: '批量模式',
+      no_matched_labels: '未命中标签'
+    };
+    var mapEn = {
+      requires_action: 'action needed',
+      requires_reply: 'reply needed',
+      requires_attention: 'attention needed',
+      high_priority: 'high priority',
+      security_risk: 'security signal',
+      payment_or_renewal_due: 'payment/renewal due',
+      service_outage_alert: 'outage alert',
+      explicit_deadline: 'deadline mentioned',
+      uncertain_classification: 'uncertain',
+      invalid_ai_schema: 'incomplete AI output',
+      unknown_label_id_dropped: 'unknown label dropped',
+      force_label_only: 'forced label-only',
+      batch_mode_label_only: 'batch mode',
+      no_matched_labels: 'no matched label'
+    };
+    var dict = isEn ? mapEn : mapZh;
+    var out = [];
+    for (var i = 0; i < reasons.length; i++) {
+      var r = String(reasons[i] || '');
+      if (!r) continue;
+      if (r.indexOf('protected_category:') === 0) {
+        out.push(isEn ? 'protected category' : '受保护分类');
+      } else {
+        out.push(dict[r] || r);
+      }
+    }
+    return out.join(isEn ? ', ' : '、');
   }
 
   return {
@@ -770,6 +831,8 @@ var I18n = (function () {
     formatLevelName: formatLevelName,
     formatLevelShort: formatLevelShort,
     formatGmailCategoryName: formatGmailCategoryName,
-    formatGmailCategoryShort: formatGmailCategoryShort
+    formatGmailCategoryPlainName: formatGmailCategoryPlainName,
+    formatGmailCategoryShort: formatGmailCategoryShort,
+    formatProtectionReasons: formatProtectionReasons
   };
 })();

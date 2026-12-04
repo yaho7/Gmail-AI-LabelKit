@@ -376,6 +376,7 @@ function onSaveLabelDetailAction(e) {
   };
   if (form.gmailCategory !== undefined) {
     labelUpdates.gmailCategory = form.gmailCategory || '';
+    labelUpdates.gmailCategoryExplicitNone = !labelUpdates.gmailCategory;
   }
   LabelManager.updateLabelSetting(gmailLabelId, labelUpdates);
 

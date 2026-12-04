@@ -481,6 +481,7 @@ var RuleEngine = (function () {
     var targetGmailCategory = resolveTargetGmailCategory(matchedConfigs, protectionReasons, liveLabelIds, classification, config, opts);
     var appliedGmailCategory = '';
     var categoryRemoveLabelIds = [];
+    var gmailCategoryNote = '';
     if (targetGmailCategory && removeLabelIds.indexOf('INBOX') === -1) {
       if (liveLabelIds.indexOf(targetGmailCategory) === -1 && addLabelIds.indexOf(targetGmailCategory) === -1) {
         addLabelIds.push(targetGmailCategory);
@@ -500,6 +501,35 @@ var RuleEngine = (function () {
           appliedGmailCategory = targetGmailCategory;
         }
       }
+    } else if (!targetGmailCategory && liveLabelIds.indexOf('INBOX') !== -1 && removeLabelIds.indexOf('INBOX') === -1) {
+      // Compute a concise diagnostic note if a bound label or AI gmail_category wanted to route this email
+      var desiredCat = '';
+      var hasMixedBound = false;
+      for (var mc = 0; mc < matchedConfigs.length; mc++) {
+        var bCat = matchedConfigs[mc].gmailCategory ? String(matchedConfigs[mc].gmailCategory) : '';
+        if (bCat) {
+          if (!desiredCat) desiredCat = bCat;
+          else if (desiredCat !== bCat) hasMixedBound = true;
+        } else if (desiredCat) {
+          hasMixedBound = true;
+        }
+      }
+      if (!desiredCat && classification && typeof classification.gmail_category === 'string') {
+        desiredCat = classification.gmail_category.trim().toUpperCase();
+      }
+      if (desiredCat) {
+        var activeTabsForNote = getActiveGmailCategoryTabs(config);
+        var hasPrimaryForNote = liveLabelIds.indexOf('CATEGORY_PERSONAL') !== -1;
+        if (liveLabelIds.indexOf(desiredCat) !== -1 && !hasPrimaryForNote) {
+          gmailCategoryNote = 'already_in_tab:' + desiredCat;
+        } else if (hasBlockingProtectionForCategory(protectionReasons)) {
+          gmailCategoryNote = 'blocked_by_safety';
+        } else if (activeTabsForNote.indexOf(desiredCat) === -1) {
+          gmailCategoryNote = 'tab_disabled:' + desiredCat;
+        } else if (hasMixedBound) {
+          gmailCategoryNote = 'mixed_labels';
+        }
+      }
     }
 
     var matchedLabelNames = matchedConfigs.map(function (c) { return c.name; });
@@ -513,6 +543,7 @@ var RuleEngine = (function () {
       matchedLabelNames: matchedLabelNames,
       appliedLevel: appliedLevel,
       appliedGmailCategory: appliedGmailCategory,
+      gmailCategoryNote: gmailCategoryNote,
       protectionReasons: protectionReasons
     };
   }

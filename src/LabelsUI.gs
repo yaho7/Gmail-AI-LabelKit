@@ -60,7 +60,7 @@ var LabelsUI = (function () {
       .addItem(t('filterEnabled') + ' (' + enabledCount + ')', 'enabled', filter === 'enabled')
       .addItem(t('filterDisabled') + ' (' + (allLabels.length - enabledCount) + ')', 'disabled', filter === 'disabled')
       .addItem(t('filterAutomated') + ' (' + automatedCount + ')', 'automated', filter === 'automated')
-      .setOnChangeAction(CardService.newAction().setFunctionName('onLabelsFilterChange'));
+      .setOnChangeAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onLabelsFilterChange'));
 
     var controlSection = CardService.newCardSection();
     if (banner && banner.text) {
@@ -99,7 +99,7 @@ var LabelsUI = (function () {
           .setText(titleHtml)
           .setBottomLabel((lbl.description || '').slice(0, 68))
           .setWrapText(true)
-          .setOnClickAction(CardService.newAction()
+          .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER)
             .setFunctionName('onOpenLabelDetailAction')
             .setParameters({
               gmailLabelId: lbl.gmailLabelId,
@@ -114,14 +114,14 @@ var LabelsUI = (function () {
       if (page > 0) {
         pager.addButton(CardService.newTextButton()
           .setText(t('btnPrevPage'))
-          .setOnClickAction(CardService.newAction()
+          .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER)
             .setFunctionName('onLabelsPageChange')
             .setParameters({ filter: filter, page: String(page - 1) })));
       }
       if (page < totalPages - 1) {
         pager.addButton(CardService.newTextButton()
           .setText(t('btnNextPage'))
-          .setOnClickAction(CardService.newAction()
+          .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER)
             .setFunctionName('onLabelsPageChange')
             .setParameters({ filter: filter, page: String(page + 1) })));
       }
@@ -131,10 +131,10 @@ var LabelsUI = (function () {
     var footer = UITheme.fixedFooter(
       CardService.newTextButton()
         .setText(t('btnSyncLabels'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onSyncLabelsAction')),
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onSyncLabelsAction')),
       CardService.newTextButton()
         .setText(t('btnLabelOptions'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onOpenLabelOptionsAction'))
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onOpenLabelOptionsAction'))
     );
 
     return CardService.newCardBuilder()
@@ -159,7 +159,7 @@ var LabelsUI = (function () {
       .setFieldName('labelIconsEnabled')
       .setValue('true')
       .setSelected(cfg.labelIconsEnabled !== false)
-      .setOnChangeAction(CardService.newAction().setFunctionName('onToggleLabelIconsAction'));
+      .setOnChangeAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onToggleLabelIconsAction'));
 
     var section = CardService.newCardSection();
     if (banner && banner.text) {
@@ -302,7 +302,7 @@ var LabelsUI = (function () {
       var catShort = I18n.formatGmailCategoryShort(target.gmailCategory, lang);
       section.addWidget(CardService.newTextButton()
         .setText(t('btnSyncLabelToGmailCat', { cat: catShort }))
-        .setOnClickAction(CardService.newAction()
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER)
           .setFunctionName('onSyncLabelGmailCategoryAction')
           .setParameters({
             gmailLabelId: target.gmailLabelId,
@@ -324,7 +324,7 @@ var LabelsUI = (function () {
     var footer = UITheme.fixedFooter(
       CardService.newTextButton()
         .setText(t('btnSaveLabel'))
-        .setOnClickAction(CardService.newAction()
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER)
           .setFunctionName('onSaveLabelDetailAction')
           .setParameters({
             gmailLabelId: target.gmailLabelId,
@@ -399,7 +399,7 @@ var LabelsUI = (function () {
     var footer = UITheme.fixedFooter(
       CardService.newTextButton()
         .setText(t('btnCreateLabel'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onCreateCustomLabelAction'))
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onCreateCustomLabelAction'))
     );
 
     return CardService.newCardBuilder()
@@ -424,7 +424,7 @@ var LabelsUI = (function () {
       .addItem(t('modeHybrid'), 'hybrid', mode === 'hybrid')
       .addItem(t('modeExisting'), 'existing', mode === 'existing')
       .addItem(t('modeDefault'), 'default', mode === 'default')
-      .setOnChangeAction(CardService.newAction()
+      .setOnChangeAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER)
         .setFunctionName('onRefreshInitPlanAction')
         .setParameters({ fromOnboarding: fromOnboarding ? 'true' : 'false' }));
 
@@ -452,7 +452,7 @@ var LabelsUI = (function () {
         .addItem(t('namingZh'), 'zh', style === 'zh')
         .addItem(t('namingEn'), 'en', style === 'en')
         .addItem(t('namingBilingual'), 'bilingual', style === 'bilingual')
-        .setOnChangeAction(CardService.newAction()
+        .setOnChangeAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER)
           .setFunctionName('onRefreshInitPlanAction')
           .setParameters({ fromOnboarding: fromOnboarding ? 'true' : 'false' }));
       configSection.addWidget(styleInput);
@@ -461,7 +461,7 @@ var LabelsUI = (function () {
         .setFieldName('labelIconsEnabled')
         .setValue('true')
         .setSelected(includeIcons)
-        .setOnChangeAction(CardService.newAction()
+        .setOnChangeAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER)
           .setFunctionName('onRefreshInitPlanAction')
           .setParameters({ fromOnboarding: fromOnboarding ? 'true' : 'false' }));
       configSection.addWidget(CardService.newDecoratedText()
@@ -516,7 +516,7 @@ var LabelsUI = (function () {
 
     var primaryBtn = CardService.newTextButton()
       .setText(t('btnConfirmLabels'))
-      .setOnClickAction(CardService.newAction()
+      .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER)
         .setFunctionName('onConfirmInitPlanAction')
         .setParameters({
           mode: mode,
@@ -528,7 +528,7 @@ var LabelsUI = (function () {
     var secondaryBtn = fromOnboarding
       ? CardService.newTextButton()
           .setText(t('btnBack'))
-          .setOnClickAction(CardService.newAction().setFunctionName('onOpenOnboardingStep1'))
+          .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onOpenOnboardingStep1'))
       : null;
 
     return builder.setFixedFooter(UITheme.fixedFooter(primaryBtn, secondaryBtn)).build();

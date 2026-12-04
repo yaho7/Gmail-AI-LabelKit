@@ -96,7 +96,7 @@ var SettingsUI = (function () {
       .setType(CardService.SelectionInputType.DROPDOWN)
       .setTitle(t('providerField'))
       .setFieldName('provider')
-      .setOnChangeAction(CardService.newAction().setFunctionName('onSettingsProviderChange'));
+      .setOnChangeAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onSettingsProviderChange'));
     for (var i = 0; i < ConfigManager.PROVIDER_PRESETS.length; i++) {
       var p = ConfigManager.PROVIDER_PRESETS[i];
       providerInput.addItem(p.name, p.id, effectiveProvider === p.id);
@@ -156,7 +156,7 @@ var SettingsUI = (function () {
         .setType(CardService.SelectionInputType.DROPDOWN)
         .setTitle(t('cachedModelsField'))
         .setFieldName('pickedModel')
-        .setOnChangeAction(CardService.newAction().setFunctionName('onSettingsModelPickAction'))
+        .setOnChangeAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onSettingsModelPickAction'))
         .addItem('--', '', !effectiveModel || cachedModels.indexOf(effectiveModel) === -1);
       for (var m = 0; m < Math.min(cachedModels.length, 30); m++) {
         modelPicker.addItem(cachedModels[m], cachedModels[m], cachedModels[m] === effectiveModel);
@@ -167,7 +167,7 @@ var SettingsUI = (function () {
     basicSection.addWidget(CardService.newButtonSet()
       .addButton(CardService.newTextButton()
         .setText(t('btnFetchModels'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onFetchModelsAction'))));
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onFetchModelsAction'))));
 
     var prefsSection = CardService.newCardSection()
       .setHeader(t('settingsPrefsHeader'))
@@ -189,10 +189,10 @@ var SettingsUI = (function () {
     var footer = UITheme.fixedFooter(
       CardService.newTextButton()
         .setText(t('btnSaveSettings'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onSaveBasicSettingsAction')),
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onSaveBasicSettingsAction')),
       CardService.newTextButton()
         .setText(t('btnTestConnection'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onTestConnectionAction'))
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onTestConnectionAction'))
     );
 
     return CardService.newCardBuilder()
@@ -258,13 +258,13 @@ var SettingsUI = (function () {
       hasControls = true;
       controls.addButton(CardService.newTextButton()
         .setText(t('btnBatchRetry') + ' (' + state.failedIds.length + ')')
-        .setOnClickAction(CardService.newAction().setFunctionName('onBatchRetryAction')));
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onBatchRetryAction')));
     }
     if (state.status !== 'idle' && state.status !== 'paused') {
       hasControls = true;
       controls.addButton(CardService.newTextButton()
         .setText(t('btnBatchReset'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onBatchResetAction')));
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onBatchResetAction')));
     }
     if (hasControls) {
       statusSection.addWidget(controls);
@@ -295,25 +295,25 @@ var SettingsUI = (function () {
       footer = UITheme.fixedFooter(
         CardService.newTextButton()
           .setText(t('btnBatchNext'))
-          .setOnClickAction(CardService.newAction().setFunctionName('onBatchNextStepAction')),
+          .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onBatchNextStepAction')),
         CardService.newTextButton()
           .setText(t('btnBatchPause'))
-          .setOnClickAction(CardService.newAction().setFunctionName('onBatchPauseAction'))
+          .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onBatchPauseAction'))
       );
     } else if (state.status === 'paused') {
       footer = UITheme.fixedFooter(
         CardService.newTextButton()
           .setText(t('btnBatchResume'))
-          .setOnClickAction(CardService.newAction().setFunctionName('onBatchResumeAction')),
+          .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onBatchResumeAction')),
         CardService.newTextButton()
           .setText(t('btnBatchReset'))
-          .setOnClickAction(CardService.newAction().setFunctionName('onBatchResetAction'))
+          .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onBatchResetAction'))
       );
     } else {
       footer = UITheme.fixedFooter(
         CardService.newTextButton()
           .setText(t('btnBatchStart'))
-          .setOnClickAction(CardService.newAction().setFunctionName('onStartBatchAction'))
+          .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onStartBatchAction'))
       );
     }
 
@@ -397,7 +397,7 @@ var SettingsUI = (function () {
     var footer = UITheme.fixedFooter(
       CardService.newTextButton()
         .setText(t('btnSaveSettings'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onSaveUsageBudgetAction'))
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onSaveUsageBudgetAction'))
     );
 
     return CardService.newCardBuilder()
@@ -444,7 +444,7 @@ var SettingsUI = (function () {
       .addWidget(UITheme.emptyState(t('gmailEnabledTabsNote')))
       .addWidget(CardService.newTextButton()
         .setText(t('btnSyncAllToGmailCat'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onSyncAllGmailCategoriesAction')))
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onSyncAllGmailCategoriesAction')))
       .addWidget(CardService.newDivider())
       .addWidget(UITheme.toggleRow(t('privacySkipLabeledToggle'), 'skipAlreadyLabeled', cfg.skipAlreadyLabeled, t('privacySkipLabeledHint')))
       .addWidget(UITheme.toggleRow(t('privacySkipArchivedToggle'), 'skipArchived', cfg.skipArchived))
@@ -469,7 +469,7 @@ var SettingsUI = (function () {
     var footer = UITheme.fixedFooter(
       CardService.newTextButton()
         .setText(t('btnSaveSettings'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onSavePrivacySecurityAction'))
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onSavePrivacySecurityAction'))
     );
 
     return CardService.newCardBuilder()
@@ -503,7 +503,7 @@ var SettingsUI = (function () {
       .addItem(t('logsFilterErrors'), 'errors', filter === 'errors')
       .addItem(t('logsFilterClassified'), 'classified', filter === 'classified')
       .addItem(t('logsFilterSkipped'), 'skipped', filter === 'skipped')
-      .setOnChangeAction(CardService.newAction().setFunctionName('onLogsFilterChange'));
+      .setOnChangeAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onLogsFilterChange'));
 
     var filterSection = CardService.newCardSection();
     if (banner && banner.text) {
@@ -557,12 +557,12 @@ var SettingsUI = (function () {
     var footer = UITheme.fixedFooter(
       CardService.newTextButton()
         .setText(t('btnRefreshLogs'))
-        .setOnClickAction(CardService.newAction()
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER)
           .setFunctionName('onRefreshLogsAction')
           .setParameters({ logFilter: filter })),
       CardService.newTextButton()
         .setText(t('btnClearLogs'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onClearLogsAction'))
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onClearLogsAction'))
     );
 
     return CardService.newCardBuilder()
@@ -640,10 +640,10 @@ var SettingsUI = (function () {
     var footer = UITheme.fixedFooter(
       CardService.newTextButton()
         .setText(t('btnSaveSettings'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onSaveBackupApiAction')),
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onSaveBackupApiAction')),
       CardService.newTextButton()
         .setText(t('btnTestBackup'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onTestBackupConnectionAction'))
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onTestBackupConnectionAction'))
     );
 
     return CardService.newCardBuilder()
@@ -682,7 +682,7 @@ var SettingsUI = (function () {
     var footer = UITheme.fixedFooter(
       CardService.newTextButton()
         .setText(t('btnImportConfig'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onImportConfigAction'))
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onImportConfigAction'))
     );
 
     return CardService.newCardBuilder()
@@ -715,22 +715,22 @@ var SettingsUI = (function () {
           : UITheme.statusBadge('muted', '0'))
         .setButton(CardService.newTextButton()
           .setText(lang === 'en' ? 'Stop' : '停止')
-          .setOnClickAction(CardService.newAction().setFunctionName('onStopAutomationAction'))))
+          .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onStopAutomationAction'))))
       .addWidget(CardService.newTextButton()
         .setText(t('btnClearKeys'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onClearAllApiKeysAction')));
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onClearAllApiKeysAction')));
 
     var dangerSection = CardService.newCardSection()
       .setHeader(lang === 'en' ? 'Reset / Wipe Data' : '重置与清除')
       .addWidget(UITheme.toggleRow(t('confirmDangerToggle'), 'confirmDanger', false))
       .addWidget(CardService.newTextButton()
         .setText(t('btnResetConfig'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onResetConfigAction')));
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onResetConfigAction')));
 
     var footer = UITheme.fixedFooter(
       CardService.newTextButton()
         .setText(t('btnWipeAllData'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onWipeAllDataAction')),
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onWipeAllDataAction')),
       null,
       true
     );

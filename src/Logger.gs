@@ -54,6 +54,8 @@ var AppLogger = (function () {
       messageId: entry.messageId ? String(entry.messageId) : '',
       outcome: sanitizeText(entry.outcome || '', 60),
       appliedGmailCategory: entry.appliedGmailCategory ? String(entry.appliedGmailCategory) : '',
+      gmailCategoryNote: entry.gmailCategoryNote ? sanitizeText(entry.gmailCategoryNote, 60) : '',
+      protectionReasons: Array.isArray(entry.protectionReasons) ? entry.protectionReasons.slice(0, 5) : [],
       labelNames: Array.isArray(entry.labelNames) ? entry.labelNames.slice(0, 8) : [],
       skipReason: sanitizeText(entry.skipReason || '', 80),
       reason: sanitizeText(entry.reason || '', 120),

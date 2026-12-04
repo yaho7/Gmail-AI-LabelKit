@@ -98,17 +98,17 @@ var HomeUI = (function () {
     if (fixType === 'settings') {
       return CardService.newTextButton()
         .setText(t('quickFixSettings'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onOpenSettingsAction'));
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onOpenSettingsAction'));
     }
     if (fixType === 'privacy') {
       return CardService.newTextButton()
         .setText(t('quickFixConsent'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onOpenPrivacySecurityAction'));
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onOpenPrivacySecurityAction'));
     }
     if (fixType === 'usage') {
       return CardService.newTextButton()
         .setText(t('quickFixBudget'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onOpenUsageBudgetAction'));
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onOpenUsageBudgetAction'));
     }
     return null;
   }
@@ -128,7 +128,7 @@ var HomeUI = (function () {
       .setFieldName('auto_enabled')
       .setValue('true')
       .setSelected(Boolean(cfg.enabled))
-      .setOnChangeAction(CardService.newAction().setFunctionName('onToggleAutoClassify'));
+      .setOnChangeAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onToggleAutoClassify'));
 
     var statusLine = UITheme.statusBadge(status.level, status.text) +
       (cfg.dryRun ? '  ' + UITheme.colorText('[' + t('statusDryRunTag') + ']', UITheme.COLORS.WARNING, true) : '');
@@ -170,7 +170,7 @@ var HomeUI = (function () {
           total: allLabels.length
         })))
         .setWrapText(true)
-        .setOnClickAction(CardService.newAction().setFunctionName('onOpenSettingsAction')));
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onOpenSettingsAction')));
     }
 
     // Queue visibility when messages are buffered or awaiting retry
@@ -211,7 +211,7 @@ var HomeUI = (function () {
         .setTopLabel(t('todayTokenLabel'))
         .setText(UITheme.esc(formatTokenSummary(stats, lang)))
         .setWrapText(true)
-        .setOnClickAction(CardService.newAction().setFunctionName('onOpenUsageBudgetAction'));
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onOpenUsageBudgetAction'));
 
       if (cfg.dailyTokenBudget > 0) {
         var usedTok = (stats.totalTokens || 0) + (stats.estimatedTokens || 0);
@@ -269,10 +269,10 @@ var HomeUI = (function () {
     var footer = UITheme.fixedFooter(
       CardService.newTextButton()
         .setText(t('btnCheckNow'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onCheckNowAction')),
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onCheckNowAction')),
       CardService.newTextButton()
         .setText(t('btnViewLogs'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onOpenLogsAction'))
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onOpenLogsAction'))
     );
 
     return CardService.newCardBuilder()
@@ -381,7 +381,7 @@ var HomeUI = (function () {
     if (!hasAiSkip) {
       mailSection.addWidget(CardService.newTextButton()
         .setText(t('btnAddAiSkip'))
-        .setOnClickAction(CardService.newAction()
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER)
           .setFunctionName('onAddAiSkipLabelAction')
           .setParameters({ messageId: String(messageId) })));
     }
@@ -401,12 +401,13 @@ var HomeUI = (function () {
         matchedLabelNames: latestLog.labelNames || [],
         appliedLevel: (latestLog.outcome || 'label_only').replace(/^dry_run:/, ''),
         appliedGmailCategory: latestLog.appliedGmailCategory || '',
+        gmailCategoryNote: latestLog.gmailCategoryNote || '',
         classification: {
           reason: latestLog.reason || '',
           requires_action: Boolean(latestLog.requiresAction),
           requires_reply: Boolean(latestLog.requiresReply)
         },
-        protectionReasons: []
+        protectionReasons: Array.isArray(latestLog.protectionReasons) ? latestLog.protectionReasons : []
       };
       builder.addSection(buildClassificationResultSection(storedSummary, lang, false, cfg));
     }
@@ -415,12 +416,12 @@ var HomeUI = (function () {
     var footer = UITheme.fixedFooter(
       CardService.newTextButton()
         .setText(primaryLabel)
-        .setOnClickAction(CardService.newAction()
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER)
           .setFunctionName('onManualClassifyMessage')
           .setParameters({ messageId: String(messageId), dryRun: 'false' })),
       CardService.newTextButton()
         .setText(t('btnDryRunPreview'))
-        .setOnClickAction(CardService.newAction()
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER)
           .setFunctionName('onManualClassifyMessage')
           .setParameters({ messageId: String(messageId), dryRun: 'true' }))
     );
@@ -500,8 +501,28 @@ var HomeUI = (function () {
       sec.addWidget(UITheme.noticeBanner('info', t('ctxDryRunPreviewHint')));
     }
 
+    if (result.gmailCategoryNote) {
+      if (result.gmailCategoryNote.indexOf('already_in_tab:') === 0) {
+        var alreadyCat = I18n.formatGmailCategoryPlainName(result.gmailCategoryNote.slice('already_in_tab:'.length), lang);
+        if (alreadyCat) {
+          sec.addWidget(UITheme.noticeBanner('info', t('gmailCatNoteAlreadyInTab', { cat: alreadyCat })));
+        }
+      } else if (result.gmailCategoryNote === 'mixed_labels') {
+        sec.addWidget(UITheme.noticeBanner('info', t('gmailCatNoteMixedLabels')));
+      } else if (result.gmailCategoryNote.indexOf('tab_disabled:') === 0) {
+        var disabledCat = I18n.formatGmailCategoryPlainName(result.gmailCategoryNote.slice('tab_disabled:'.length), lang);
+        if (disabledCat) {
+          sec.addWidget(UITheme.noticeBanner('info', t('gmailCatNoteTabDisabled', { cat: disabledCat })));
+        }
+      }
+    }
+
     if (result.protectionReasons && result.protectionReasons.length > 0) {
-      sec.addWidget(UITheme.noticeBanner('warning', t('manualProtected')));
+      var reasonText = I18n.formatProtectionReasons(result.protectionReasons, lang);
+      var guardMsg = reasonText
+        ? t('manualProtectedWithReasons', { reasons: reasonText })
+        : t('manualProtected');
+      sec.addWidget(UITheme.noticeBanner('warning', guardMsg));
     }
     return sec;
   }
@@ -519,13 +540,13 @@ var HomeUI = (function () {
       .setFieldName('language')
       .addItem('简体中文', 'zh-CN', lang === 'zh-CN')
       .addItem('English', 'en', lang === 'en')
-      .setOnChangeAction(CardService.newAction().setFunctionName('onOnboardingLanguageChange'));
+      .setOnChangeAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onOnboardingLanguageChange'));
 
     var providerInput = CardService.newSelectionInput()
       .setType(CardService.SelectionInputType.DROPDOWN)
       .setTitle(t('providerField'))
       .setFieldName('provider')
-      .setOnChangeAction(CardService.newAction().setFunctionName('onOnboardingProviderChange'));
+      .setOnChangeAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onOnboardingProviderChange'));
     for (var i = 0; i < ConfigManager.PROVIDER_PRESETS.length; i++) {
       var p = ConfigManager.PROVIDER_PRESETS[i];
       providerInput.addItem(p.name, p.id, cfg.api.provider === p.id);
@@ -562,7 +583,7 @@ var HomeUI = (function () {
     var footer = UITheme.fixedFooter(
       CardService.newTextButton()
         .setText(t('btnTestAndNext'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onOnboardingStep1Submit'))
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onOnboardingStep1Submit'))
     );
 
     return CardService.newCardBuilder()
@@ -636,10 +657,10 @@ var HomeUI = (function () {
     var footer = UITheme.fixedFooter(
       CardService.newTextButton()
         .setText(t('btnEnableAuto'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onOnboardingComplete')),
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onOnboardingComplete')),
       CardService.newTextButton()
         .setText(t('btnBack'))
-        .setOnClickAction(CardService.newAction().setFunctionName('onOpenOnboardingStep2'))
+        .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onOpenOnboardingStep2'))
     );
 
     return CardService.newCardBuilder()

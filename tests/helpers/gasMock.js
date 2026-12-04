@@ -72,6 +72,10 @@ function createCardServiceMock() {
       SQUARE: 'SQUARE',
       CIRCLE: 'CIRCLE'
     },
+    LoadIndicator: {
+      SPINNER: 'SPINNER',
+      NONE: 'NONE'
+    },
     Icon: {
       CLOCK: 'CLOCK',
       EMAIL: 'EMAIL',
