@@ -25,7 +25,8 @@ var StateManager = (function () {
     RETRY_QUEUE: 'ALK_STATE_RETRY_QUEUE',
     BATCH_STATE: 'ALK_STATE_BATCH_STATE',
     QUOTA_PAUSED_DATE: 'ALK_STATE_QUOTA_PAUSED_DATE',
-    CACHED_MODELS: 'ALK_STATE_CACHED_MODELS'
+    CACHED_MODELS: 'ALK_STATE_CACHED_MODELS',
+    CATEGORY_RESET_IDS: 'ALK_STATE_CATEGORY_RESET_IDS'
   };
 
   function getProps() {
@@ -436,6 +437,28 @@ var StateManager = (function () {
     writeChunkedJson(KEYS.CACHED_MODELS, safe);
   }
 
+  function isCategoryResetDone(messageId) {
+    if (!messageId) return false;
+    var map = readChunkedJson(KEYS.CATEGORY_RESET_IDS, {});
+    return Boolean(map && map[String(messageId)]);
+  }
+
+  function markCategoryResetDone(messageId) {
+    if (!messageId) return;
+    var map = readChunkedJson(KEYS.CATEGORY_RESET_IDS, {});
+    if (!map || typeof map !== 'object') map = {};
+    map[String(messageId)] = Date.now();
+    var keys = Object.keys(map);
+    if (keys.length > 500) {
+      keys.sort(function (a, b) { return (map[a] || 0) - (map[b] || 0); });
+      var trimCount = keys.length - 400;
+      for (var i = 0; i < trimCount; i++) {
+        delete map[keys[i]];
+      }
+    }
+    writeChunkedJson(KEYS.CATEGORY_RESET_IDS, map);
+  }
+
   /**
    * Deletes ALL plugin-owned ALK_* keys from the current user's UserProperties.
    * Never touches Gmail emails or Gmail labels.
@@ -490,6 +513,8 @@ var StateManager = (function () {
     setQuotaPausedDate: setQuotaPausedDate,
     getCachedModels: getCachedModels,
     setCachedModels: setCachedModels,
+    isCategoryResetDone: isCategoryResetDone,
+    markCategoryResetDone: markCategoryResetDone,
     wipeAllPluginProperties: wipeAllPluginProperties
   };
 })();

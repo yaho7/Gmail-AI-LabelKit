@@ -266,6 +266,50 @@ var GmailService = (function () {
     };
   }
 
+  /**
+   * Two-step category reassignment (Nuke & Pave) for emails that already carry a CATEGORY_*
+   * label on Gmail's backend yet remain visually stuck in Primary:
+   * Step 1: Strip ALL 5 CATEGORY_* labels on the thread/message (triggers real state transition).
+   * Step 2: Freshly add ONLY targetCategoryId so Gmail re-routes the inbox tab.
+   * Strictly restricted to CATEGORY_* labels — never touches INBOX, UNREAD, or user labels.
+   */
+  function reassignCategoryTwoStep(messageId, threadId, targetCategoryId) {
+    var targetId = String(targetCategoryId || '').trim();
+    if (!targetId || GMAIL_CATEGORY_LABEL_IDS.indexOf(targetId) === -1 || targetId === 'CATEGORY_PERSONAL') {
+      return { modified: false, resultingLabelIds: null };
+    }
+    var removeAllBody = { removeLabelIds: GMAIL_CATEGORY_LABEL_IDS.slice() };
+    var addTargetBody = { addLabelIds: [targetId] };
+
+    if (threadId) {
+      Gmail.Users.Threads.modify(removeAllBody, 'me', String(threadId));
+      Gmail.Users.Threads.modify(addTargetBody, 'me', String(threadId));
+    } else if (messageId) {
+      Gmail.Users.Messages.modify(removeAllBody, 'me', String(messageId));
+      Gmail.Users.Messages.modify(addTargetBody, 'me', String(messageId));
+    } else {
+      return { modified: false, resultingLabelIds: null };
+    }
+
+    var resultingLabelIds = null;
+    if (messageId) {
+      try {
+        var checkMsg = Gmail.Users.Messages.get('me', String(messageId), { format: 'minimal' });
+        if (checkMsg && Array.isArray(checkMsg.labelIds)) {
+          resultingLabelIds = checkMsg.labelIds;
+        }
+      } catch (e) {
+        // ignore verification read failure
+      }
+    }
+    return {
+      modified: true,
+      addLabelIds: [targetId],
+      removeLabelIds: GMAIL_CATEGORY_LABEL_IDS.slice(),
+      resultingLabelIds: resultingLabelIds
+    };
+  }
+
   return {
     getProfile: getProfile,
     listLabels: listLabels,
@@ -278,6 +322,7 @@ var GmailService = (function () {
     getMessage: getMessage,
     getThreadMinimalContext: getThreadMinimalContext,
     modifyMessage: modifyMessage,
-    modifyThreadCategory: modifyThreadCategory
+    modifyThreadCategory: modifyThreadCategory,
+    reassignCategoryTwoStep: reassignCategoryTwoStep
   };
 })();

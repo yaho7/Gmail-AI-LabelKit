@@ -1145,4 +1145,30 @@ test('H19: Manual 0-token sync moves previously labeled inbox emails to bound Gm
   });
   const cardTexts = ctxActionResp.navigation.updateCard.sections.flatMap((s) => (s.widgets || []).map((w) => w.text || '')).join('\n');
   assert.ok(cardTexts.includes('需处理'), 'Warning banner should include readable protection reason');
+
+  // 9. Stuck email already carrying CATEGORY_UPDATES (without CATEGORY_PERSONAL) triggers 2-step reset once on sync (remove all 5 -> add target), then skips on 2nd run
+  env.state.threadModifyCalls = [];
+  env.makeMessage({
+    id: 'm_stuck_updates_1',
+    threadId: 'th_stuck_updates_1',
+    subject: 'Stuck Bank Statement',
+    bodyText: 'Statement ready',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_UPDATES', notifLabel.gmailLabelId]
+  });
+  const firstReset = env.ctx.Scheduler.syncLabeledEmailsToGmailCategories({ gmailLabelId: notifLabel.gmailLabelId });
+  assert.equal(firstReset.moved, 2); // m_notif_reason_card (normal move) + m_stuck_updates_1 (2-step reset)
+  const stuckCalls = env.state.threadModifyCalls.filter((c) => c.threadId === 'th_stuck_updates_1');
+  assert.equal(stuckCalls.length, 2);
+  assert.equal(stuckCalls[0].removeLabelIds.length, 5);
+  assert.deepEqual(Array.from(stuckCalls[1].addLabelIds), ['CATEGORY_UPDATES']);
+  assert.ok(env.state.messages.m_stuck_updates_1.labelIds.includes('CATEGORY_UPDATES'));
+  assert.ok(env.state.messages.m_stuck_updates_1.labelIds.includes('INBOX'));
+  assert.ok(env.state.messages.m_stuck_updates_1.labelIds.includes('UNREAD'));
+
+  // Second click skips already-reset email (zero infinite loop!)
+  env.state.threadModifyCalls = [];
+  const secondReset = env.ctx.Scheduler.syncLabeledEmailsToGmailCategories({ gmailLabelId: notifLabel.gmailLabelId });
+  assert.equal(secondReset.moved, 0);
+  assert.equal(secondReset.alreadyInTargetTab, true);
+  assert.equal(env.state.threadModifyCalls.length, 0);
 });

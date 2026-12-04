@@ -341,22 +341,48 @@ var Scheduler = (function () {
 
       var modifyResult = { modified: false, addLabelIds: resolution.addLabelIds, removeLabelIds: resolution.removeLabelIds };
 
-      if (!effectiveDryRun && (resolution.addLabelIds.length > 0 || resolution.removeLabelIds.length > 0)) {
-        modifyResult = GmailService.modifyMessage(messageId, resolution.addLabelIds, resolution.removeLabelIds);
-        // Gmail inbox tabs render at the thread level; sync the category swap onto the thread as well
-        if (resolution.appliedGmailCategory && liveMsg && liveMsg.threadId) {
-          try {
-            GmailService.modifyThreadCategory(
-              liveMsg.threadId,
-              resolution.appliedGmailCategory,
-              resolution.categoryRemoveLabelIds || ['CATEGORY_PERSONAL']
-            );
-          } catch (threadCatErr) {
-            AppLogger.warn('thread_category_sync_failed', {
-              messageId: messageId,
-              outcome: 'thread_category_sync_failed',
-              error: String(threadCatErr && threadCatErr.message ? threadCatErr.message : threadCatErr)
-            });
+      if (!effectiveDryRun && (resolution.addLabelIds.length > 0 || resolution.removeLabelIds.length > 0 || (resolution.appliedGmailCategory && resolution.needsTwoStepCategoryReset))) {
+        if (resolution.addLabelIds.length > 0 || resolution.removeLabelIds.length > 0) {
+          modifyResult = GmailService.modifyMessage(messageId, resolution.addLabelIds, resolution.removeLabelIds);
+        }
+        // Gmail inbox tabs render at the thread level; apply 2-step reset if already tagged with targetCat, or standard thread category sync
+        if (resolution.appliedGmailCategory) {
+          if (resolution.needsTwoStepCategoryReset) {
+            try {
+              var resetRes = GmailService.reassignCategoryTwoStep(
+                messageId,
+                liveMsg && liveMsg.threadId ? liveMsg.threadId : '',
+                resolution.appliedGmailCategory
+              );
+              if (resetRes && resetRes.modified) {
+                modifyResult.modified = true;
+                if (Array.isArray(resetRes.resultingLabelIds)) {
+                  modifyResult.resultingLabelIds = resetRes.resultingLabelIds;
+                }
+                StateManager.markCategoryResetDone(messageId);
+              }
+            } catch (twoStepErr) {
+              AppLogger.warn('thread_category_sync_failed', {
+                messageId: messageId,
+                outcome: 'thread_category_sync_failed',
+                error: String(twoStepErr && twoStepErr.message ? twoStepErr.message : twoStepErr)
+              });
+            }
+          } else if (liveMsg && liveMsg.threadId) {
+            try {
+              GmailService.modifyThreadCategory(
+                liveMsg.threadId,
+                resolution.appliedGmailCategory,
+                resolution.categoryRemoveLabelIds || ['CATEGORY_PERSONAL']
+              );
+              StateManager.markCategoryResetDone(messageId);
+            } catch (threadCatErr) {
+              AppLogger.warn('thread_category_sync_failed', {
+                messageId: messageId,
+                outcome: 'thread_category_sync_failed',
+                error: String(threadCatErr && threadCatErr.message ? threadCatErr.message : threadCatErr)
+              });
+            }
           }
         }
         // Honestly verify whether Gmail server actually applied the target category and removed CATEGORY_PERSONAL
@@ -1057,10 +1083,11 @@ var Scheduler = (function () {
         var targetLbl = targetLabels[t];
         var targetCat = String(targetLbl.gmailCategory);
 
-        // Use exact immutable Gmail Label IDs (immune to emojis/spaces/renames) + catch emails with BOTH Primary & target category
-        var query = '(category:primary OR ' + excludeTokenMap[targetCat] + ')';
+        // Strictly scoped to INBOX emails ALREADY carrying our bound AI label (never scans unlabeled Gmail tab emails).
+        // Using labelIds without -category:xxx also catches stuck emails that carry CATEGORY_UPDATES yet remain in Primary,
+        // while StateManager.isCategoryResetDone ensures each email is 2-step reset at most once.
         var remaining = maxMessages - checked;
-        var listRes = GmailService.listMessages(query, Math.min(remaining, 50), '', ['INBOX', targetLbl.gmailLabelId]);
+        var listRes = GmailService.listMessages('', Math.min(remaining, 50), '', ['INBOX', targetLbl.gmailLabelId]);
         var items = (listRes && Array.isArray(listRes.messages)) ? listRes.messages : [];
         if (listRes && listRes.nextPageToken) {
           hasMore = true;
@@ -1089,7 +1116,8 @@ var Scheduler = (function () {
           if (liveIds.indexOf(targetLbl.gmailLabelId) === -1) {
             continue;
           }
-          if (liveIds.indexOf(targetCat) !== -1 && !hasPrimary) {
+          var alreadyTaggedOnly = liveIds.indexOf(targetCat) !== -1 && !hasPrimary;
+          if (alreadyTaggedOnly && StateManager.isCategoryResetDone(mid)) {
             continue;
           }
 
@@ -1140,18 +1168,25 @@ var Scheduler = (function () {
           }
 
           if (!effectiveDryRun) {
-            var syncModRes = GmailService.modifyMessage(mid, [targetCat], removeCats);
-            if (liveMsg.threadId) {
-              try {
-                GmailService.modifyThreadCategory(liveMsg.threadId, targetCat, removeCats);
-              } catch (threadErr) {
-                AppLogger.warn('thread_category_sync_failed', {
-                  messageId: mid,
-                  outcome: 'thread_category_sync_failed',
-                  error: String(threadErr && threadErr.message ? threadErr.message : threadErr)
-                });
+            var syncModRes;
+            if (alreadyTaggedOnly) {
+              // 2-step Nuke & Pave reset for stuck emails already carrying targetCat without CATEGORY_PERSONAL
+              syncModRes = GmailService.reassignCategoryTwoStep(mid, liveMsg.threadId || '', targetCat);
+            } else {
+              syncModRes = GmailService.modifyMessage(mid, [targetCat], removeCats);
+              if (liveMsg.threadId) {
+                try {
+                  GmailService.modifyThreadCategory(liveMsg.threadId, targetCat, removeCats);
+                } catch (threadErr) {
+                  AppLogger.warn('thread_category_sync_failed', {
+                    messageId: mid,
+                    outcome: 'thread_category_sync_failed',
+                    error: String(threadErr && threadErr.message ? threadErr.message : threadErr)
+                  });
+                }
               }
             }
+            StateManager.markCategoryResetDone(mid);
             if (syncModRes && Array.isArray(syncModRes.resultingLabelIds)) {
               var syncAfter = syncModRes.resultingLabelIds;
               if (syncAfter.indexOf(targetCat) === -1 || syncAfter.indexOf('CATEGORY_PERSONAL') !== -1) {

@@ -122,7 +122,7 @@ var RuleEngine = (function () {
           // Mixed bound + unbound labels -> conservative, stay in Primary
           return '';
         }
-        if (liveLabelIds.indexOf(target) !== -1 && !hasPrimary) {
+        if (liveLabelIds.indexOf(target) !== -1 && !hasPrimary && !isManual) {
           return '';
         }
         return target;
@@ -136,7 +136,7 @@ var RuleEngine = (function () {
       ? classification.gmail_category.trim().toUpperCase()
       : '';
     if (!aiCat || activeTabs.indexOf(aiCat) === -1) return '';
-    if (liveLabelIds.indexOf(aiCat) !== -1 && !hasPrimary) return '';
+    if (liveLabelIds.indexOf(aiCat) !== -1 && !hasPrimary && !isManual) return '';
 
     // Avoid bouncing an email already sitting in a different enabled non-Primary tab unless it is in Primary or manually triggered
     if (!isManual && !hasPrimary) {
@@ -481,23 +481,27 @@ var RuleEngine = (function () {
     var targetGmailCategory = resolveTargetGmailCategory(matchedConfigs, protectionReasons, liveLabelIds, classification, config, opts);
     var appliedGmailCategory = '';
     var categoryRemoveLabelIds = [];
+    var needsTwoStepCategoryReset = false;
     var gmailCategoryNote = '';
     if (targetGmailCategory && removeLabelIds.indexOf('INBOX') === -1) {
-      // Always include targetGmailCategory in addLabelIds so Gmail performs an atomic swap even if dual-tagged
-      if (addLabelIds.indexOf(targetGmailCategory) === -1) {
-        addLabelIds.push(targetGmailCategory);
-      }
+      needsTwoStepCategoryReset = liveLabelIds.indexOf(targetGmailCategory) !== -1 && liveLabelIds.indexOf('CATEGORY_PERSONAL') === -1;
       appliedGmailCategory = targetGmailCategory;
-      for (var gc = 0; gc < ALL_GMAIL_CATEGORIES.length; gc++) {
-        var existingCat = ALL_GMAIL_CATEGORIES[gc];
-        if (existingCat === targetGmailCategory) continue;
-        // Always include CATEGORY_PERSONAL (Primary) when moving to a non-Primary tab so Gmail reliably moves it out of Primary
-        if (existingCat === 'CATEGORY_PERSONAL' || liveLabelIds.indexOf(existingCat) !== -1) {
-          if (removeLabelIds.indexOf(existingCat) === -1) {
-            removeLabelIds.push(existingCat);
-          }
-          if (categoryRemoveLabelIds.indexOf(existingCat) === -1) {
-            categoryRemoveLabelIds.push(existingCat);
+      if (!needsTwoStepCategoryReset) {
+        // Normal transition: atomic swap in Messages.modify + Threads.modify
+        if (addLabelIds.indexOf(targetGmailCategory) === -1) {
+          addLabelIds.push(targetGmailCategory);
+        }
+        for (var gc = 0; gc < ALL_GMAIL_CATEGORIES.length; gc++) {
+          var existingCat = ALL_GMAIL_CATEGORIES[gc];
+          if (existingCat === targetGmailCategory) continue;
+          // Always include CATEGORY_PERSONAL (Primary) when moving to a non-Primary tab so Gmail reliably moves it out of Primary
+          if (existingCat === 'CATEGORY_PERSONAL' || liveLabelIds.indexOf(existingCat) !== -1) {
+            if (removeLabelIds.indexOf(existingCat) === -1) {
+              removeLabelIds.push(existingCat);
+            }
+            if (categoryRemoveLabelIds.indexOf(existingCat) === -1) {
+              categoryRemoveLabelIds.push(existingCat);
+            }
           }
         }
       }
@@ -543,6 +547,7 @@ var RuleEngine = (function () {
       matchedLabelNames: matchedLabelNames,
       appliedLevel: appliedLevel,
       appliedGmailCategory: appliedGmailCategory,
+      needsTwoStepCategoryReset: needsTwoStepCategoryReset,
       gmailCategoryNote: gmailCategoryNote,
       protectionReasons: protectionReasons
     };
