@@ -1180,3 +1180,80 @@ test('H19: Manual 0-token sync moves previously labeled inbox emails to bound Gm
   assert.equal(secondReset.alreadyInTargetTab, true);
   assert.equal(env.state.threadModifyCalls.length, 0);
 });
+
+test('H20: Post-mutation thread verification catches partial inconsistency, write failure, and read error without prematurely marking reset done', () => {
+  const env = setupReadyEnv();
+  const notifLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'notifications');
+
+  // 1. Multi-message thread where Gmail silently leaves 1 inbox message in CATEGORY_PERSONAL -> mismatch, NOT marked reset done, retryable!
+  env.makeMessage({
+    id: 'm_verify_1',
+    threadId: 'th_verify_partial',
+    subject: 'Monthly Statement',
+    bodyText: 'Statement ready',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_UPDATES', notifLabel.gmailLabelId]
+  });
+  env.makeMessage({
+    id: 'm_verify_2_sibling',
+    threadId: 'th_verify_partial',
+    subject: 'Re: Monthly Statement',
+    bodyText: 'Followup',
+    labelIds: ['INBOX', 'CATEGORY_PERSONAL']
+  });
+
+  // Simulate Gmail ignoring the thread modify on first attempt (sibling still holds CATEGORY_PERSONAL)
+  env.state.threadModifyHandler = () => ({ id: 'th_verify_partial' });
+  const failRun = env.ctx.Scheduler.syncLabeledEmailsToGmailCategories({ gmailLabelId: notifLabel.gmailLabelId });
+  assert.equal(failRun.moved, 0);
+  assert.equal(failRun.unchangedByGmail, 1);
+  assert.equal(env.ctx.StateManager.isCategoryResetDone('m_verify_1'), false, 'Failed verify must NOT mark reset done');
+
+  // 2. Simulate Threads.get API read error -> cleanly distinguished as read_error (skipped, NOT unchangedByGmail, NOT marked reset done)
+  env.state.threadsGetHandler = () => { throw new Error('Transient Gmail backend 503'); };
+  const readErrRun = env.ctx.Scheduler.syncLabeledEmailsToGmailCategories({ gmailLabelId: notifLabel.gmailLabelId });
+  assert.equal(readErrRun.moved, 0);
+  assert.equal(readErrRun.unchangedByGmail, 0);
+  assert.equal(readErrRun.skipped, 1);
+  assert.equal(env.ctx.StateManager.isCategoryResetDone('m_verify_1'), false, 'Read error must NOT mark reset done');
+
+  // 3. Now Gmail succeeds on retry -> both inbox messages in thread become CATEGORY_UPDATES -> verified=true & marked reset done!
+  env.state.threadModifyHandler = null;
+  env.state.threadsGetHandler = null;
+  const okRun = env.ctx.Scheduler.syncLabeledEmailsToGmailCategories({ gmailLabelId: notifLabel.gmailLabelId });
+  assert.equal(okRun.moved, 1);
+  assert.equal(okRun.unchangedByGmail, 0);
+  assert.equal(env.ctx.StateManager.isCategoryResetDone('m_verify_1'), true);
+  assert.ok(env.state.messages.m_verify_2_sibling.labelIds.includes('CATEGORY_UPDATES'));
+  assert.ok(!env.state.messages.m_verify_2_sibling.labelIds.includes('CATEGORY_PERSONAL'));
+
+  // 4. processSingleMessage verifies final thread state and logs targetGmailCategory + categoryVerifyStatus
+  env.state.urlFetchHandler = () => ({
+    statusCode: 200,
+    body: {
+      choices: [{ message: { content: JSON.stringify({
+        label_ids: [notifLabel.gmailLabelId],
+        gmail_category: 'CATEGORY_UPDATES',
+        priority: 'low',
+        requires_action: false,
+        requires_reply: false,
+        requires_attention: false,
+        uncertain: false,
+        reason: 'Routine bank statement'
+      }) } }]
+    }
+  });
+  env.makeMessage({
+    id: 'm_verify_ai_1',
+    threadId: 'th_verify_ai_1',
+    subject: 'CMB Statement',
+    bodyText: 'Your monthly e-statement is ready.',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_PERSONAL']
+  });
+  const aiRes = env.ctx.Scheduler.processSingleMessage('m_verify_ai_1');
+  assert.equal(aiRes.targetGmailCategory, 'CATEGORY_UPDATES');
+  assert.equal(aiRes.appliedGmailCategory, 'CATEGORY_UPDATES');
+  assert.equal(aiRes.categoryVerifyStatus, 'verified');
+  const latestLog = env.ctx.AppLogger.getLatestLogForMessage('m_verify_ai_1');
+  assert.equal(latestLog.targetGmailCategory, 'CATEGORY_UPDATES');
+  assert.equal(latestLog.categoryVerifyStatus, 'verified');
+});

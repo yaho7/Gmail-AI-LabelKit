@@ -340,26 +340,24 @@ var Scheduler = (function () {
       }
 
       var modifyResult = { modified: false, addLabelIds: resolution.addLabelIds, removeLabelIds: resolution.removeLabelIds };
+      var intendedGmailCategory = resolution.appliedGmailCategory || '';
+      var categoryVerifyStatus = '';
 
-      if (!effectiveDryRun && (resolution.addLabelIds.length > 0 || resolution.removeLabelIds.length > 0 || (resolution.appliedGmailCategory && resolution.needsTwoStepCategoryReset))) {
+      if (!effectiveDryRun && (resolution.addLabelIds.length > 0 || resolution.removeLabelIds.length > 0 || (intendedGmailCategory && resolution.needsTwoStepCategoryReset))) {
         if (resolution.addLabelIds.length > 0 || resolution.removeLabelIds.length > 0) {
           modifyResult = GmailService.modifyMessage(messageId, resolution.addLabelIds, resolution.removeLabelIds);
         }
         // Gmail inbox tabs render at the thread level; apply 2-step reset if already tagged with targetCat, or standard thread category sync
-        if (resolution.appliedGmailCategory) {
+        if (intendedGmailCategory) {
           if (resolution.needsTwoStepCategoryReset) {
             try {
               var resetRes = GmailService.reassignCategoryTwoStep(
                 messageId,
                 liveMsg && liveMsg.threadId ? liveMsg.threadId : '',
-                resolution.appliedGmailCategory
+                intendedGmailCategory
               );
               if (resetRes && resetRes.modified) {
                 modifyResult.modified = true;
-                if (Array.isArray(resetRes.resultingLabelIds)) {
-                  modifyResult.resultingLabelIds = resetRes.resultingLabelIds;
-                }
-                StateManager.markCategoryResetDone(messageId);
               }
             } catch (twoStepErr) {
               AppLogger.warn('thread_category_sync_failed', {
@@ -372,10 +370,9 @@ var Scheduler = (function () {
             try {
               GmailService.modifyThreadCategory(
                 liveMsg.threadId,
-                resolution.appliedGmailCategory,
+                intendedGmailCategory,
                 resolution.categoryRemoveLabelIds || ['CATEGORY_PERSONAL']
               );
-              StateManager.markCategoryResetDone(messageId);
             } catch (threadCatErr) {
               AppLogger.warn('thread_category_sync_failed', {
                 messageId: messageId,
@@ -384,20 +381,36 @@ var Scheduler = (function () {
               });
             }
           }
-        }
-        // Honestly verify whether Gmail server actually applied the target category and removed CATEGORY_PERSONAL
-        if (resolution.appliedGmailCategory && modifyResult && Array.isArray(modifyResult.resultingLabelIds)) {
-          var afterIds = modifyResult.resultingLabelIds;
-          var hasTargetNow = afterIds.indexOf(resolution.appliedGmailCategory) !== -1;
-          var stillHasPrimary = afterIds.indexOf('CATEGORY_PERSONAL') !== -1;
-          if (!hasTargetNow || stillHasPrimary) {
-            var actualCats = afterIds.filter(function (id) { return String(id).indexOf('CATEGORY_') === 0; });
+
+          // Re-read FINAL thread state AFTER all modify calls finish; only mark reset done after verified success
+          var verifyRes = GmailService.verifyThreadCategory(
+            liveMsg && liveMsg.threadId ? liveMsg.threadId : '',
+            messageId,
+            intendedGmailCategory
+          );
+          categoryVerifyStatus = verifyRes.status;
+          if (verifyRes.verified) {
+            StateManager.markCategoryResetDone(messageId);
+          } else if (verifyRes.status === 'read_error') {
+            AppLogger.warn('gmail_category_verify_read_failed', {
+              messageId: messageId,
+              outcome: 'gmail_category_verify_read_failed',
+              targetGmailCategory: intendedGmailCategory,
+              categoryVerifyStatus: 'read_error',
+              error: verifyRes.error
+            });
+          } else {
+            var actualStr = (verifyRes.actualCategories && verifyRes.actualCategories.length > 0)
+              ? verifyRes.actualCategories.join(',')
+              : 'none';
             AppLogger.warn('gmail_category_unchanged', {
               messageId: messageId,
               outcome: 'gmail_category_unchanged',
-              reason: 'wanted=' + resolution.appliedGmailCategory + ', actual=' + (actualCats.join(',') || 'none')
+              targetGmailCategory: intendedGmailCategory,
+              categoryVerifyStatus: verifyRes.status,
+              reason: 'wanted=' + intendedGmailCategory + ', actual=' + actualStr + ', status=' + verifyRes.status
             });
-            resolution.gmailCategoryNote = 'gmail_unchanged:' + (actualCats.join(',') || 'none');
+            resolution.gmailCategoryNote = 'gmail_unchanged:' + actualStr;
             resolution.appliedGmailCategory = '';
           }
         }
@@ -423,7 +436,9 @@ var Scheduler = (function () {
       AppLogger.info('message_classified', {
         messageId: messageId,
         outcome: effectiveDryRun ? 'dry_run:' + resolution.appliedLevel : resolution.appliedLevel,
+        targetGmailCategory: intendedGmailCategory,
         appliedGmailCategory: resolution.appliedGmailCategory || '',
+        categoryVerifyStatus: categoryVerifyStatus,
         gmailCategoryNote: resolution.gmailCategoryNote || '',
         protectionReasons: resolution.protectionReasons || [],
         labelNames: resolution.matchedLabelNames,
@@ -450,7 +465,9 @@ var Scheduler = (function () {
         addLabelIds: resolution.addLabelIds,
         removeLabelIds: resolution.removeLabelIds,
         appliedLevel: resolution.appliedLevel,
+        targetGmailCategory: intendedGmailCategory,
         appliedGmailCategory: resolution.appliedGmailCategory || '',
+        categoryVerifyStatus: categoryVerifyStatus,
         gmailCategoryNote: resolution.gmailCategoryNote || '',
         protectionReasons: resolution.protectionReasons,
         unknownLabelIds: aiOutcome.unknownLabelIds || [],
@@ -1168,32 +1185,46 @@ var Scheduler = (function () {
           }
 
           if (!effectiveDryRun) {
-            var syncModRes;
-            if (alreadyTaggedOnly) {
-              // 2-step Nuke & Pave reset for stuck emails already carrying targetCat without CATEGORY_PERSONAL
-              syncModRes = GmailService.reassignCategoryTwoStep(mid, liveMsg.threadId || '', targetCat);
-            } else {
-              syncModRes = GmailService.modifyMessage(mid, [targetCat], removeCats);
-              if (liveMsg.threadId) {
-                try {
+            try {
+              if (alreadyTaggedOnly) {
+                // 2-step Nuke & Pave reset for stuck emails already carrying targetCat without CATEGORY_PERSONAL
+                GmailService.reassignCategoryTwoStep(mid, liveMsg.threadId || '', targetCat);
+              } else {
+                GmailService.modifyMessage(mid, [targetCat], removeCats);
+                if (liveMsg.threadId) {
                   GmailService.modifyThreadCategory(liveMsg.threadId, targetCat, removeCats);
-                } catch (threadErr) {
-                  AppLogger.warn('thread_category_sync_failed', {
-                    messageId: mid,
-                    outcome: 'thread_category_sync_failed',
-                    error: String(threadErr && threadErr.message ? threadErr.message : threadErr)
-                  });
                 }
               }
+            } catch (syncModErr) {
+              AppLogger.warn('thread_category_sync_failed', {
+                messageId: mid,
+                outcome: 'thread_category_sync_failed',
+                targetGmailCategory: targetCat,
+                categoryVerifyStatus: 'write_error',
+                error: String(syncModErr && syncModErr.message ? syncModErr.message : syncModErr)
+              });
+              skipped++;
+              continue;
+            }
+
+            // Re-read FINAL thread state AFTER all modify calls; ONLY mark reset done when verified!
+            var syncVerify = GmailService.verifyThreadCategory(liveMsg.threadId || '', mid, targetCat);
+            if (syncVerify.status === 'read_error') {
+              AppLogger.warn('gmail_category_verify_read_failed', {
+                messageId: mid,
+                outcome: 'gmail_category_verify_read_failed',
+                targetGmailCategory: targetCat,
+                categoryVerifyStatus: 'read_error',
+                error: syncVerify.error
+              });
+              skipped++;
+              continue;
+            }
+            if (!syncVerify.verified) {
+              unchangedByGmail++;
+              continue;
             }
             StateManager.markCategoryResetDone(mid);
-            if (syncModRes && Array.isArray(syncModRes.resultingLabelIds)) {
-              var syncAfter = syncModRes.resultingLabelIds;
-              if (syncAfter.indexOf(targetCat) === -1 || syncAfter.indexOf('CATEGORY_PERSONAL') !== -1) {
-                unchangedByGmail++;
-                continue;
-              }
-            }
           }
           moved++;
         }

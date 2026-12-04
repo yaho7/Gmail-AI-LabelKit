@@ -307,11 +307,23 @@ function createGasEnv(options = {}) {
       },
       Threads: {
         get: (_userId, threadId) => {
-          return state.threads[threadId] || { id: threadId, messages: [] };
+          if (state.threadsGetHandler) {
+            return state.threadsGetHandler(threadId);
+          }
+          if (state.threads[threadId]) {
+            return JSON.parse(JSON.stringify(state.threads[threadId]));
+          }
+          const threadMsgs = Object.values(state.messages)
+            .filter((m) => m && m.threadId === threadId)
+            .map((m) => JSON.parse(JSON.stringify(m)));
+          return { id: threadId, messages: threadMsgs };
         },
         modify: (body, _userId, threadId) => {
           state.threadModifyCalls = state.threadModifyCalls || [];
           state.threadModifyCalls.push({ threadId, addLabelIds: body.addLabelIds || [], removeLabelIds: body.removeLabelIds || [] });
+          if (state.threadModifyHandler) {
+            return state.threadModifyHandler(body, threadId);
+          }
           for (const msg of Object.values(state.messages)) {
             if (msg.threadId === threadId) {
               const set = new Set(msg.labelIds || []);

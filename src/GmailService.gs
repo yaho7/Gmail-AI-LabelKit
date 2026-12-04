@@ -311,6 +311,70 @@ var GmailService = (function () {
     };
   }
 
+  /**
+   * Re-reads the FINAL post-mutation state of the entire Gmail thread (falling back to single message)
+   * and verifies that at least one INBOX message exists and EVERY INBOX message carries targetCategoryId
+   * without CATEGORY_PERSONAL. Cleanly distinguishes verification mismatch from API read failure.
+   */
+  function verifyThreadCategory(threadId, messageId, targetCategoryId) {
+    var targetId = String(targetCategoryId || '').trim();
+    if (!targetId) {
+      return { verified: false, status: 'invalid_target', actualCategories: [], inboxCount: 0, error: '' };
+    }
+    var messages = [];
+    try {
+      if (threadId) {
+        var thread = Gmail.Users.Threads.get('me', String(threadId), { format: 'minimal' });
+        if (thread && Array.isArray(thread.messages) && thread.messages.length > 0) {
+          messages = thread.messages;
+        }
+      }
+      if (messages.length === 0 && messageId) {
+        var single = Gmail.Users.Messages.get('me', String(messageId), { format: 'minimal' });
+        if (single) messages = [single];
+      }
+    } catch (readErr) {
+      return {
+        verified: false,
+        status: 'read_error',
+        actualCategories: [],
+        inboxCount: 0,
+        error: String(readErr && readErr.message ? readErr.message : readErr)
+      };
+    }
+
+    var inboxMessages = messages.filter(function (m) {
+      var ids = (m && Array.isArray(m.labelIds)) ? m.labelIds : [];
+      return ids.indexOf('INBOX') !== -1;
+    });
+
+    if (inboxMessages.length === 0) {
+      return { verified: false, status: 'no_inbox_messages', actualCategories: [], inboxCount: 0, error: '' };
+    }
+
+    var actualCatSet = {};
+    var allVerified = true;
+    for (var i = 0; i < inboxMessages.length; i++) {
+      var ids = inboxMessages[i].labelIds || [];
+      for (var j = 0; j < ids.length; j++) {
+        if (String(ids[j]).indexOf('CATEGORY_') === 0) {
+          actualCatSet[ids[j]] = true;
+        }
+      }
+      if (ids.indexOf(targetId) === -1 || ids.indexOf('CATEGORY_PERSONAL') !== -1) {
+        allVerified = false;
+      }
+    }
+
+    return {
+      verified: allVerified,
+      status: allVerified ? 'verified' : 'mismatch',
+      actualCategories: Object.keys(actualCatSet),
+      inboxCount: inboxMessages.length,
+      error: ''
+    };
+  }
+
   return {
     getProfile: getProfile,
     listLabels: listLabels,
@@ -324,6 +388,7 @@ var GmailService = (function () {
     getThreadMinimalContext: getThreadMinimalContext,
     modifyMessage: modifyMessage,
     modifyThreadCategory: modifyThreadCategory,
-    reassignCategoryTwoStep: reassignCategoryTwoStep
+    reassignCategoryTwoStep: reassignCategoryTwoStep,
+    verifyThreadCategory: verifyThreadCategory
   };
 })();
