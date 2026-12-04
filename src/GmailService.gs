@@ -284,17 +284,48 @@ var GmailService = (function () {
     var addTargetBody = { addLabelIds: [targetId], removeLabelIds: otherCats };
 
     if (threadId) {
+      // Snapshot each message's exact original CATEGORY_* labels BEFORE Step 1 so rollback restores per-message state accurately
+      var perMsgSnapshot = [];
+      try {
+        var snapThread = Gmail.Users.Threads.get('me', String(threadId), { format: 'minimal' });
+        if (snapThread && Array.isArray(snapThread.messages)) {
+          for (var s = 0; s < snapThread.messages.length; s++) {
+            var sm = snapThread.messages[s];
+            if (!sm || !sm.id) continue;
+            var smIds = Array.isArray(sm.labelIds) ? sm.labelIds : [];
+            var smCats = smIds.filter(function (c) { return GMAIL_CATEGORY_LABEL_IDS.indexOf(c) !== -1; });
+            perMsgSnapshot.push({ id: String(sm.id), categories: smCats });
+          }
+        }
+      } catch (snapErr) {
+        // Fallback to caller-supplied previousCategories if snapshot read fails
+      }
+
       Gmail.Users.Threads.modify(removeAllBody, 'me', String(threadId));
       try {
         Gmail.Users.Threads.modify(addTargetBody, 'me', String(threadId));
       } catch (step2Err) {
         var rolledBack = false;
-        var restoreIds = prevCats.length > 0 ? prevCats : [targetId];
-        try {
-          Gmail.Users.Threads.modify({ addLabelIds: restoreIds }, 'me', String(threadId));
-          rolledBack = true;
-        } catch (rbErr) {
-          // ignore secondary rollback failure
+        if (perMsgSnapshot.length > 0) {
+          var allRestored = true;
+          for (var r = 0; r < perMsgSnapshot.length; r++) {
+            var entry = perMsgSnapshot[r];
+            if (entry.categories.length === 0) continue;
+            try {
+              Gmail.Users.Messages.modify({ addLabelIds: entry.categories }, 'me', entry.id);
+            } catch (rbPerMsgErr) {
+              allRestored = false;
+            }
+          }
+          rolledBack = allRestored;
+        } else {
+          var restoreIds = prevCats.length > 0 ? prevCats : [targetId];
+          try {
+            Gmail.Users.Threads.modify({ addLabelIds: restoreIds }, 'me', String(threadId));
+            rolledBack = true;
+          } catch (rbErr) {
+            // ignore secondary rollback failure
+          }
         }
         var wrappedErr = new Error('Two-step category add failed (rolledBack=' + rolledBack + '): ' + (step2Err && step2Err.message ? step2Err.message : step2Err));
         wrappedErr.step2Failed = true;
@@ -409,12 +440,15 @@ var GmailService = (function () {
     var allVerified = true;
     for (var i = 0; i < inboxMessages.length; i++) {
       var ids = inboxMessages[i].labelIds || [];
+      var msgCats = [];
       for (var j = 0; j < ids.length; j++) {
-        if (String(ids[j]).indexOf('CATEGORY_') === 0) {
+        if (GMAIL_CATEGORY_LABEL_IDS.indexOf(ids[j]) !== -1) {
           actualCatSet[ids[j]] = true;
+          msgCats.push(ids[j]);
         }
       }
-      if (ids.indexOf(targetId) === -1 || ids.indexOf('CATEGORY_PERSONAL') !== -1) {
+      // Strict exclusivity: EVERY INBOX message in the thread must carry ONLY targetId (no CATEGORY_PERSONAL, no dual categories!)
+      if (msgCats.length !== 1 || msgCats[0] !== targetId) {
         allVerified = false;
       }
     }
@@ -424,6 +458,7 @@ var GmailService = (function () {
       status: allVerified ? 'verified' : 'mismatch',
       actualCategories: Object.keys(actualCatSet),
       inboxCount: inboxMessages.length,
+      threadMessageCount: messages.length,
       error: ''
     };
   }

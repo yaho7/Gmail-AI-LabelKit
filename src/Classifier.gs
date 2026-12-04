@@ -341,8 +341,29 @@ var Classifier = (function () {
       };
     }
 
-    // 4. Daily token budget guard
-    if (UsageManager.isDailyTokenBudgetExceeded()) {
+    // 4. Prepare fully redacted stateless email payload (BOTH system & user prompts swept!)
+    var redactedEmail = Object.assign({}, preparedEmail, {
+      subject: sensitive.redactedSubject,
+      body: sensitive.redactedBody,
+      threadContext: sensitive.redactedThreadContext !== undefined ? sensitive.redactedThreadContext : (preparedEmail.threadContext || ''),
+      attachmentNames: Array.isArray(sensitive.redactedAttachmentNames) ? sensitive.redactedAttachmentNames : (preparedEmail.attachmentNames || [])
+    });
+
+    var systemPrompt = buildSystemPrompt(config);
+    var userPrompt = buildUserPrompt(redactedEmail, enabledLabels);
+    if (Security.redactOutgoingPayloadText) {
+      systemPrompt = Security.redactOutgoingPayloadText(systemPrompt);
+      userPrompt = Security.redactOutgoingPayloadText(userPrompt);
+    }
+
+    var totalPromptChars = systemPrompt.length + userPrompt.length;
+    var activeModel = config && config.api ? config.api.model : '';
+    var estUpcomingTokens = UsageManager.estimateTokensForText
+      ? UsageManager.estimateTokensForText(totalPromptChars, activeModel)
+      : 350;
+
+    // 5. Daily token & call budget guard (accounts for upcoming request estimate)
+    if (UsageManager.isDailyTokenBudgetExceeded(estUpcomingTokens)) {
       return {
         ok: false,
         retryable: false,
@@ -354,21 +375,8 @@ var Classifier = (function () {
       };
     }
 
-    // 5. Prepare fully redacted stateless email payload + final pre-send payload sweep
-    var redactedEmail = Object.assign({}, preparedEmail, {
-      subject: sensitive.redactedSubject,
-      body: sensitive.redactedBody,
-      threadContext: sensitive.redactedThreadContext !== undefined ? sensitive.redactedThreadContext : (preparedEmail.threadContext || ''),
-      attachmentNames: Array.isArray(sensitive.redactedAttachmentNames) ? sensitive.redactedAttachmentNames : (preparedEmail.attachmentNames || [])
-    });
-
-    var userPrompt = buildUserPrompt(redactedEmail, enabledLabels);
-    if (Security.redactOutgoingPayloadText) {
-      userPrompt = Security.redactOutgoingPayloadText(userPrompt);
-    }
-
     var messages = [
-      { role: 'system', content: buildSystemPrompt(config) },
+      { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt }
     ];
 
@@ -382,19 +390,19 @@ var Classifier = (function () {
       };
     }
 
-    UsageManager.recordApiUsage(aiResp.usage, userPrompt.length + (aiResp.content ? aiResp.content.length : 0));
+    UsageManager.recordApiUsage(aiResp.usage, totalPromptChars + (aiResp.content ? aiResp.content.length : 0));
 
     var parsed = AIService.extractJsonFromText(aiResp.content);
 
     // One-shot automatic retry when a thinking/reasoning model hit max_tokens (finish_reason=length)
-    // Re-checks daily token/call budget BEFORE launching the 4096-token retry!
-    if (!parsed && aiResp.finishReason === 'length' && !UsageManager.isDailyTokenBudgetExceeded()) {
+    // Re-checks daily token/call budget INCLUDING upcoming retry estimate BEFORE launching the 4096-token retry!
+    if (!parsed && aiResp.finishReason === 'length' && !UsageManager.isDailyTokenBudgetExceeded(estUpcomingTokens + 500)) {
       var retryMessages = messages.concat([
         { role: 'user', content: '请不要输出冗长思考过程，直接输出一个合法 JSON 对象。' }
       ]);
       var retryResp = AIService.callChatCompletions(retryMessages, { maxTokens: 4096 });
       if (retryResp.ok) {
-        UsageManager.recordApiUsage(retryResp.usage, userPrompt.length + (retryResp.content ? retryResp.content.length : 0));
+        UsageManager.recordApiUsage(retryResp.usage, totalPromptChars + (retryResp.content ? retryResp.content.length : 0));
         aiResp = retryResp;
         parsed = AIService.extractJsonFromText(retryResp.content);
       }

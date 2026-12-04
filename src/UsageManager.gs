@@ -177,13 +177,23 @@ var UsageManager = (function () {
     };
   }
 
-  function isDailyTokenBudgetExceeded() {
+  function estimateTokensForText(textOrChars, modelName) {
+    var chars = typeof textOrChars === 'string' ? textOrChars.length : (Number(textOrChars) || 0);
+    var isReasoningModel = /(reasoner|r1|o1|o3|o4|thinking|2\.5)/i.test(String(modelName || ''));
+    // Conservative CJK-aware estimate (~0.8 tokens/char + output overhead; higher floor for reasoning models)
+    var base = Math.ceil(chars * 0.8) + (isReasoningModel ? 600 : 250);
+    return Math.max(isReasoningModel ? 650 : 300, base);
+  }
+
+  function isDailyTokenBudgetExceeded(estimatedNextTokens) {
     var cfg = ConfigManager.getConfig();
     var today = getDayRecord();
     var budget = cfg.dailyTokenBudget || 0;
     if (budget > 0) {
       var used = (today.totalTokens || 0) + (today.estimatedTokens || 0);
       if (used >= budget) return true;
+      var nextEst = Number(estimatedNextTokens) || 0;
+      if (used > 0 && nextEst > 0 && (used + nextEst) > budget) return true;
     }
     var callLimit = cfg.dailyApiCallLimit || 0;
     if (callLimit > 0) {
@@ -200,6 +210,7 @@ var UsageManager = (function () {
     recordEvent: recordEvent,
     recordHttpRequest: recordHttpRequest,
     recordApiUsage: recordApiUsage,
+    estimateTokensForText: estimateTokensForText,
     isNearDailyRuntimeLimit: isNearDailyRuntimeLimit,
     isDailyTokenBudgetExceeded: isDailyTokenBudgetExceeded
   };

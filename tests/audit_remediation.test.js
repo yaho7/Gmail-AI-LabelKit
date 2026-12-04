@@ -346,6 +346,7 @@ test('A5 (#01, #11, #13, #14, #17): CategoryRetryQueue 0-token recovery, read_er
   assert.equal(env.ctx.StateManager.isCategoryResetDone('m_cat_retry', 'CATEGORY_PROMOTIONS'), true);
 
   // 4. Two-step reset Step 2 failure triggers rollback (#14)
+  env.state.threadsGetHandler = null;
   env.makeMessage({ id: 'm_rb', threadId: 'th_rb', subject: 'x', bodyText: 'y', labelIds: ['INBOX', 'CATEGORY_UPDATES'] });
   let modStep = 0;
   env.state.threadModifyHandler = (body, tid) => {
@@ -634,4 +635,361 @@ test('A10 (#27-#32, #36): Strict testConnection, unknown-usage conservative budg
   assert.equal(badJsonRes.status, 'error');
   assert.equal(badJsonRes.errorCode, 'malformed_ai_output');
   assert.equal(env.ctx.StateManager.isMessageProcessed('m_bad_json'), false);
+});
+
+test('A11 (#01): End-to-end runScheduledCheck executes due 0-token CategoryRetryQueue even when ZERO new emails arrive', () => {
+  const env = setupAuditEnv({ historyRecords: [] });
+  const promoLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'promotions');
+  const now = Date.now();
+
+  env.makeMessage({
+    id: 'm_idle_cat_retry',
+    threadId: 'th_idle_cat_retry',
+    subject: 'Flash Sale',
+    bodyText: 'Deal',
+    labelIds: ['INBOX', 'CATEGORY_PERSONAL', promoLabel.gmailLabelId]
+  });
+
+  // Schedule a category retry due in the past
+  env.ctx.StateManager.scheduleCategoryRetry('m_idle_cat_retry', 'th_idle_cat_retry', 'CATEGORY_PROMOTIONS', 'prev_503', now - 30 * 60 * 1000);
+  assert.equal(env.ctx.StateManager.getCategoryRetryQueue().length, 1);
+
+  // Trigger full runScheduledCheck() with ZERO new emails -> MUST drain category retry at 0 AI calls!
+  const runRes = env.ctx.Scheduler.runScheduledCheck({ nowMs: now });
+  assert.equal(runRes.status, 'ok_no_new_mail');
+  assert.equal(runRes.categoryRetriesProcessed, 1);
+  assert.equal(runRes.categoryRetriesSucceeded, 1);
+  assert.equal(env.state.urlFetchCalls.length, 0);
+  assert.equal(env.ctx.StateManager.getCategoryRetryQueue().length, 0);
+  assert.ok(env.state.messages.m_idle_cat_retry.labelIds.includes('CATEGORY_PROMOTIONS'));
+  assert.ok(!env.state.messages.m_idle_cat_retry.labelIds.includes('CATEGORY_PERSONAL'));
+});
+
+test('A12 (#02, #18): CategoryRetryQueue never shifts/drops on full, moves exhausted retries to CATEGORY_FAILED_QUEUE, and requeueFailedTasks removes by persisted ID', () => {
+  const env = setupAuditEnv();
+  const now = Date.now();
+
+  // 1. Backpressure: full queue MUST NOT drop oldest task!
+  env.ctx.StateManager.scheduleCategoryRetry('m_cat_1', 'th_1', 'CATEGORY_UPDATES', 'e1', now, { maxItems: 2 });
+  env.ctx.StateManager.scheduleCategoryRetry('m_cat_2', 'th_2', 'CATEGORY_UPDATES', 'e2', now, { maxItems: 2 });
+  const fullRes = env.ctx.StateManager.scheduleCategoryRetry('m_cat_3', 'th_3', 'CATEGORY_UPDATES', 'e3', now, { maxItems: 2 });
+  assert.equal(fullRes.scheduled, false);
+  assert.equal(fullRes.queueFull, true);
+  assert.deepEqual(
+    Array.from(env.ctx.StateManager.getCategoryRetryQueue().map((x) => x.messageId)),
+    ['m_cat_1', 'm_cat_2']
+  );
+
+  // 2. Exhausting >3 attempts moves entry into CATEGORY_FAILED_QUEUE!
+  env.ctx.StateManager.scheduleCategoryRetry('m_cat_1', 'th_1', 'CATEGORY_UPDATES', 'e2', now + 1000, { maxItems: 2 });
+  env.ctx.StateManager.scheduleCategoryRetry('m_cat_1', 'th_1', 'CATEGORY_UPDATES', 'e3', now + 2000, { maxItems: 2 });
+  const exhRes = env.ctx.StateManager.scheduleCategoryRetry('m_cat_1', 'th_1', 'CATEGORY_UPDATES', 'e4', now + 3000, { maxItems: 2 });
+  assert.equal(exhRes.exhausted, true);
+  assert.equal(exhRes.status, 'failed');
+  assert.equal(env.ctx.StateManager.getCategoryFailedQueue().length, 1);
+  assert.equal(env.ctx.StateManager.getCategoryFailedQueue()[0].messageId, 'm_cat_1');
+
+  // 3. requeueFailedTasks removes ONLY actually persisted IDs (even when first ID was already in pendingQueue!) (#18)
+  env.ctx.StateManager.enqueuePendingMessages(['m_dup', 'm_existing'], now);
+  env.ctx.StateManager.addFailedTask('m_dup', 'err', 3, now);
+  env.ctx.StateManager.addFailedTask('m_new_fit', 'err', 3, now);
+  env.ctx.StateManager.addFailedTask('m_overflow', 'err', 3, now);
+  // maxItems=3: m_dup already exists (persisted!), m_new_fit fits (persisted!), m_overflow overflows (MUST stay in FAILED_QUEUE!)
+  const reqRes = env.ctx.StateManager.requeueFailedTasks(now, { maxItems: 3 });
+  assert.equal(reqRes.requeued, 2);
+  assert.equal(reqRes.remaining, 1);
+  assert.deepEqual(
+    Array.from(env.ctx.StateManager.getFailedQueue().map((x) => x.messageId)),
+    ['m_overflow']
+  );
+});
+
+test('A13 (#03, #10): Category retry re-validates live user rules (cancels if protected label added or binding removed) and backs off on transient fetch errors', () => {
+  const env = setupAuditEnv();
+  const cfg = env.ctx.ConfigManager.getConfig();
+  const notifLabel = cfg.labels.find((l) => l.key === 'notifications');
+  const securityLabel = cfg.labels.find((l) => l.key === 'security');
+  const now = Date.now();
+
+  // Case 1: User added a protected label (Security) after queueing -> MUST cancel instead of moving to Updates!
+  env.makeMessage({
+    id: 'm_added_fin',
+    threadId: 'th_added_fin',
+    subject: 'Bank notice',
+    bodyText: 'Statement',
+    labelIds: ['INBOX', 'CATEGORY_PERSONAL', notifLabel.gmailLabelId, securityLabel.gmailLabelId]
+  });
+  env.ctx.StateManager.scheduleCategoryRetry('m_added_fin', 'th_added_fin', 'CATEGORY_UPDATES', 'prev_err', now - 20 * 60 * 1000);
+  const resFin = env.ctx.Scheduler.resyncSingleMessageCategory('m_added_fin', {
+    targetCategory: 'CATEGORY_UPDATES',
+    fromRetryQueue: true,
+    nowMs: now
+  });
+  assert.equal(resFin.cancelled, true);
+  assert.equal(resFin.status, 'cancelled_protected_label');
+  assert.equal(env.ctx.StateManager.hasPendingCategoryRetry('m_added_fin'), false);
+  assert.ok(env.state.messages.m_added_fin.labelIds.includes('CATEGORY_PERSONAL'));
+
+  // Case 2: User unbound gmailCategory on notifications label -> MUST cancel!
+  env.makeMessage({
+    id: 'm_unbound_now',
+    threadId: 'th_unbound_now',
+    subject: 'Notice',
+    bodyText: 'Update',
+    labelIds: ['INBOX', 'CATEGORY_PERSONAL', notifLabel.gmailLabelId]
+  });
+  env.ctx.LabelManager.updateLabelSetting(notifLabel.gmailLabelId, { gmailCategory: '', gmailCategoryExplicitNone: true });
+  env.ctx.StateManager.scheduleCategoryRetry('m_unbound_now', 'th_unbound_now', 'CATEGORY_UPDATES', 'prev_err', now - 20 * 60 * 1000);
+  const resUnbound = env.ctx.Scheduler.resyncSingleMessageCategory('m_unbound_now', {
+    targetCategory: 'CATEGORY_UPDATES',
+    fromRetryQueue: true,
+    nowMs: now
+  });
+  assert.equal(resUnbound.cancelled, true);
+  assert.equal(resUnbound.status, 'cancelled_rule_changed');
+  assert.equal(env.ctx.StateManager.hasPendingCategoryRetry('m_unbound_now'), false);
+
+  // Case 3: Transient fetch error during retry updates backoff nextRetryMs (#10)
+  env.ctx.StateManager.scheduleCategoryRetry('m_fetch_flaky', 'th_flaky', 'CATEGORY_PROMOTIONS', 'prev_err', now - 20 * 60 * 1000);
+  env.state.messagesGetHandler = (id) => {
+    if (id === 'm_fetch_flaky') throw new Error('503 Backend Error');
+    return JSON.parse(JSON.stringify(env.state.messages[id]));
+  };
+  const flakyRes = env.ctx.Scheduler.resyncSingleMessageCategory('m_fetch_flaky', {
+    targetCategory: 'CATEGORY_PROMOTIONS',
+    fromRetryQueue: true,
+    nowMs: now
+  });
+  assert.equal(flakyRes.status, 'fetch_error');
+  const updatedEntry = env.ctx.StateManager.getCategoryRetryQueue().find((x) => x.messageId === 'm_fetch_flaky');
+  assert.ok(updatedEntry && updatedEntry.attempts === 2 && updatedEntry.nextRetryMs > now);
+  env.state.messagesGetHandler = null;
+});
+
+test('A14 (#04): Fail-Closed thread safety — Threads.get 503 NEVER executes Threads.modify in auto, sync, or single resync', () => {
+  const env = setupAuditEnv();
+  const promoLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'promotions');
+  env.state.urlFetchHandler = () => ({
+    statusCode: 200,
+    body: {
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            label_ids: [promoLabel.gmailLabelId],
+            gmail_category: 'CATEGORY_PROMOTIONS',
+            priority: 'low',
+            requires_action: false,
+            requires_reply: false,
+            requires_attention: false,
+            uncertain: false,
+            reason: '促销'
+          })
+        }
+      }]
+    }
+  });
+
+  env.makeMessage({ id: 'm_fc_1', threadId: 'th_fc_1', subject: 'Promo', bodyText: 'Deals', labelIds: ['INBOX', 'CATEGORY_PERSONAL'] });
+  env.state.threadsGetHandler = () => { throw new Error('503 Threads.get unavailable'); };
+  env.state.threadModifyCalls = [];
+
+  const pRes = env.ctx.Scheduler.processSingleMessage('m_fc_1');
+  assert.equal(pRes.appliedGmailCategory, '');
+  assert.equal(pRes.categoryVerifyStatus, 'read_error');
+  assert.equal(env.state.threadModifyCalls.length, 0);
+  assert.ok(!env.state.messages.m_fc_1.labelIds.includes('CATEGORY_PROMOTIONS'));
+  assert.equal(env.ctx.StateManager.hasPendingCategoryRetry('m_fc_1'), true);
+
+  // Also Fail-Closed in resyncSingleMessageCategory
+  const rRes = env.ctx.Scheduler.resyncSingleMessageCategory('m_fc_1', { targetCategory: 'CATEGORY_PROMOTIONS' });
+  assert.equal(rRes.verified, false);
+  assert.equal(rRes.status, 'read_error');
+  assert.equal(env.state.threadModifyCalls.length, 0);
+});
+
+test('A15 (#05): Turning on global dryRun mid-job pauses formal batch job WITHOUT consuming pendingBatchIds or processed count', () => {
+  const env = setupAuditEnv();
+  const promoLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'promotions');
+  env.state.urlFetchHandler = () => ({
+    statusCode: 200,
+    body: {
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            label_ids: [promoLabel.gmailLabelId],
+            priority: 'low',
+            requires_action: false,
+            requires_reply: false,
+            requires_attention: false,
+            uncertain: false,
+            reason: 'promo'
+          })
+        }
+      }]
+    }
+  });
+
+  env.makeMessage({ id: 'fb_1', subject: 'S1', bodyText: 'B1' });
+  env.makeMessage({ id: 'fb_2', subject: 'S2', bodyText: 'B2' });
+
+  // Start formal (non-dry-run) batch job, pause mid-page with pendingBatchIds populated
+  env.ctx.Scheduler.startBatchJob({ timeRange: '7d', maxCount: 2, batchSize: 2, dryRun: false }, { maxDurationMs: -1 });
+  const before = env.ctx.StateManager.getBatchState();
+  assert.equal(before.dryRun, false);
+  assert.equal(before.processed, 0);
+  assert.deepEqual(Array.from(before.pendingBatchIds), ['fb_1', 'fb_2']);
+
+  // Now user enables global dryRun -> runNextBatchStep MUST pause job and preserve ALL formal progress!
+  env.ctx.ConfigManager.saveConfig({ dryRun: true });
+  const paused = env.ctx.Scheduler.runNextBatchStep();
+  assert.equal(paused.status, 'paused');
+  assert.equal(paused.processed, 0);
+  assert.deepEqual(Array.from(paused.pendingBatchIds), ['fb_1', 'fb_2']);
+  assert.equal(env.state.urlFetchCalls.length, 0);
+});
+
+test('A16 (#06, #07): Strict category exclusivity rejects dual categories; 2-step Step-2 failure restores per-message original categories', () => {
+  const env = setupAuditEnv();
+
+  // 1. Dual categories ['INBOX', 'CATEGORY_UPDATES', 'CATEGORY_PROMOTIONS'] MUST fail strict exclusivity!
+  env.makeMessage({
+    id: 'm_dual_cat',
+    threadId: 'th_dual_cat',
+    subject: 'Dual',
+    bodyText: 'Body',
+    labelIds: ['INBOX', 'CATEGORY_UPDATES', 'CATEGORY_PROMOTIONS']
+  });
+  const verifyDual = env.ctx.GmailService.verifyThreadCategory('th_dual_cat', 'm_dual_cat', 'CATEGORY_UPDATES');
+  assert.equal(verifyDual.verified, false);
+  assert.equal(verifyDual.status, 'mismatch');
+
+  // 2. Two-step reset on 2-message thread where msgA had CATEGORY_UPDATES and msgB had CATEGORY_PERSONAL:
+  // If Step 2 fails, rollback MUST restore EACH message's exact individual original category!
+  env.makeMessage({ id: 'm_snap_a', threadId: 'th_snap', subject: 'A', bodyText: 'A', labelIds: ['INBOX', 'CATEGORY_UPDATES'] });
+  env.makeMessage({ id: 'm_snap_b', threadId: 'th_snap', subject: 'B', bodyText: 'B', labelIds: ['INBOX', 'CATEGORY_PERSONAL'] });
+
+  let step = 0;
+  env.state.threadModifyHandler = (body, tid) => {
+    step++;
+    if (step === 1) {
+      // Strip all categories from both messages
+      env.state.messages.m_snap_a.labelIds = ['INBOX'];
+      env.state.messages.m_snap_b.labelIds = ['INBOX'];
+      return { id: tid };
+    }
+    throw new Error('503 Step 2 failed');
+  };
+
+  assert.throws(
+    () => env.ctx.GmailService.reassignCategoryTwoStep('m_snap_a', 'th_snap', 'CATEGORY_UPDATES', ['CATEGORY_UPDATES']),
+    /rolledBack=true/
+  );
+  assert.deepEqual(Array.from(env.state.messages.m_snap_a.labelIds), ['INBOX', 'CATEGORY_UPDATES']);
+  assert.deepEqual(Array.from(env.state.messages.m_snap_b.labelIds), ['INBOX', 'CATEGORY_PERSONAL']);
+});
+
+test('A17 (#08, #09): Category sync mid-page timeout resumes exact remaining pendingMessageIds and never sets alreadyInTargetTab when skipped/errors occurred', () => {
+  const env = setupAuditEnv();
+  const promoLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'promotions');
+  const skipLabel = env.state.labels.find((l) => l.name === 'AI/Skip');
+
+  for (let i = 1; i <= 10; i++) {
+    env.makeMessage({
+      id: 'm_inpage_' + i,
+      threadId: 'th_inpage_' + i,
+      subject: 'Promo ' + i,
+      bodyText: 'Deal',
+      labelIds: ['INBOX', 'CATEGORY_PERSONAL', promoLabel.gmailLabelId]
+    });
+  }
+
+  // Run 1: fetch full page of 10, hit time budget mid-page after 4 items -> persists exact 6 remaining pendingMessageIds + targetLabelId!
+  let getCount = 0;
+  env.state.messagesGetHandler = (id) => {
+    getCount++;
+    if (getCount === 4) {
+      // Busy-wait 25ms to cross maxDurationMs=15 right after item #4 finishes
+      const until = Date.now() + 25;
+      while (Date.now() < until) { /* wait */ }
+    }
+    return JSON.parse(JSON.stringify(env.state.messages[id]));
+  };
+  const s1 = env.ctx.Scheduler.syncLabeledEmailsToGmailCategories({ gmailLabelId: promoLabel.gmailLabelId, maxMessages: 20, maxDurationMs: 15 });
+  env.state.messagesGetHandler = null;
+  assert.equal(s1.moved, 4);
+  assert.equal(s1.hasMore, true);
+  const cursor = env.ctx.StateManager.getCategorySyncState();
+  assert.equal(cursor.targetLabelId, promoLabel.gmailLabelId);
+  assert.equal(cursor.pendingMessageIds.length, 6);
+
+  // Run 2: completes the remaining 6 without re-scanning first 4
+  const s2 = env.ctx.Scheduler.syncLabeledEmailsToGmailCategories({ gmailLabelId: promoLabel.gmailLabelId, maxMessages: 20 });
+  assert.equal(s2.moved, 6);
+  assert.equal(s2.hasMore, false);
+
+  // Add 1 AI/Skip message carrying promoLabel -> full re-scan MUST NOT falsely claim alreadyInTargetTab=true!
+  env.makeMessage({
+    id: 'm_inpage_skip',
+    threadId: 'th_inpage_skip',
+    subject: 'Skip me',
+    bodyText: 'Skip',
+    labelIds: ['INBOX', 'CATEGORY_PERSONAL', promoLabel.gmailLabelId, skipLabel.id]
+  });
+  const s3 = env.ctx.Scheduler.syncLabeledEmailsToGmailCategories({ gmailLabelId: promoLabel.gmailLabelId, maxMessages: 50 });
+  assert.equal(s3.moved, 0);
+  assert.equal(s3.skipped, 1);
+  assert.equal(s3.alreadyInTargetTab, false);
+});
+
+test('A18 (#11, #12, #15, #22): Unrecoverable storage corruption halts formal run; Gmail write failure preserves sanitized AI decision; system prompt is redacted', () => {
+  const env = setupAuditEnv();
+  const docsLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'documents');
+
+  // 1. System prompt containing accidental secret in customPrompt MUST be redacted before sending (#22)
+  env.ctx.ConfigManager.saveConfig({ customPrompt: 'Use key sk-system-secret-9999999999 for tagging' });
+  let capturedPayload = '';
+  env.state.urlFetchHandler = (_url, opts) => {
+    capturedPayload = opts.payload;
+    return {
+      statusCode: 200,
+      body: {
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              label_ids: [docsLabel.gmailLabelId],
+              priority: 'normal',
+              requires_action: false,
+              requires_reply: false,
+              requires_attention: false,
+              uncertain: false,
+              reason: '含验证码 556677 文档'
+            })
+          }
+        }]
+      }
+    };
+  };
+
+  env.makeMessage({ id: 'm_sys_redact', subject: 'Notes', bodyText: 'Project plan' });
+  const rRed = env.ctx.Scheduler.processSingleMessage('m_sys_redact');
+  assert.equal(rRed.status, 'classified');
+  assert.equal(capturedPayload.includes('sk-system-secret-9999999999'), false);
+
+  // 2. savePendingDecision sanitizes cached reason (#23)
+  env.ctx.StateManager.savePendingDecision('m_cache_check', {
+    ok: true,
+    source: 'ai',
+    classification: { label_ids: [docsLabel.gmailLabelId], reason: '验证码 112233 sk-secret1234567890' }
+  });
+  const cached = env.ctx.StateManager.getPendingDecision('m_cache_check');
+  assert.equal(cached.classification.reason.includes('112233'), false);
+  assert.equal(cached.classification.reason.includes('sk-secret1234567890'), false);
+
+  // 3. Unrecoverable critical storage corruption (corrupted pendingQueue WITH NO backup) halts runScheduledCheck! (#15)
+  env.userPropsStore['ALK_STATE_PENDING_QUEUE__N'] = '1';
+  env.userPropsStore['ALK_STATE_PENDING_QUEUE__0'] = '{CORRUPT_NO_BACKUP';
+  delete env.userPropsStore['ALK_STATE_PENDING_QUEUE__BAK_N'];
+  const halted = env.ctx.Scheduler.runScheduledCheck();
+  assert.equal(halted.status, 'storage_corrupted');
+  assert.ok(halted.corruptedKeys.some((c) => c.key === 'ALK_STATE_PENDING_QUEUE'));
 });

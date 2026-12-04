@@ -343,7 +343,9 @@ var AIService = (function () {
     var parsedUsage = parseUsage(parsed);
     if (parsedUsage && parsedUsage.source === 'unknown') {
       var payloadChars = (fetchOpts.payload ? fetchOpts.payload.length : 0) + (content ? content.length : 0);
-      parsedUsage.estimatedFallbackTokens = Math.max(250, Math.ceil(payloadChars / 3));
+      parsedUsage.estimatedFallbackTokens = (typeof UsageManager !== 'undefined' && UsageManager.estimateTokensForText)
+        ? UsageManager.estimateTokensForText(payloadChars, parsed.model || model)
+        : Math.max(300, Math.ceil(payloadChars * 0.8) + 250);
     }
 
     return {
