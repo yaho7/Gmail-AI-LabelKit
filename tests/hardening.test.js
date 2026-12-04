@@ -429,7 +429,7 @@ test('H13: Gmail official label colors & per-category distinct icons work cleanl
   env2.ctx.LabelManager.applyInitializationPlan(hybridPlan, 'ALL', ['Label_old_work']);
   const mappedFin = env2.ctx.ConfigManager.getConfig().labels.find((l) => l.gmailLabelId === 'Label_old_fin');
   const mappedWork = env2.ctx.ConfigManager.getConfig().labels.find((l) => l.gmailLabelId === 'Label_old_work');
-  assert.equal(mappedFin.name, '💳 财务账单');
+  assert.equal(mappedFin.name, '💳 财务');
   assert.equal(mappedFin.colorBg, '#16a766');
   assert.ok(/^#[0-9a-f]{6}$/i.test(mappedWork.colorBg));
 
@@ -465,7 +465,7 @@ test('H13: Gmail official label colors & per-category distinct icons work cleanl
     formInput: { labelIconsEnabled: 'false' }
   });
   const finPlain = env2.ctx.ConfigManager.getConfig().labels.find((l) => l.gmailLabelId === 'Label_old_fin');
-  assert.equal(finPlain.name, '财务账单');
+  assert.equal(finPlain.name, '财务');
   assert.equal(env2.ctx.ConfigManager.getConfig().labelIconsEnabled, false);
 
   env2.ctx.onToggleLabelIconsAction({
@@ -473,7 +473,7 @@ test('H13: Gmail official label colors & per-category distinct icons work cleanl
     formInput: { labelIconsEnabled: 'true' }
   });
   const finIconAgain = env2.ctx.ConfigManager.getConfig().labels.find((l) => l.gmailLabelId === 'Label_old_fin');
-  assert.equal(finIconAgain.name, '💳 财务账单');
+  assert.equal(finIconAgain.name, '💳 财务');
   assert.equal(env2.ctx.ConfigManager.getConfig().labelIconsEnabled, true);
 
   // Editing an existing custom label: add icon, swap icon, rename, and remove icon cleanly
@@ -830,9 +830,17 @@ test('H17: One-way Gmail tab fallback skips Promotions/Social (0 tokens), moves 
   const resForumNotEnabled = env.ctx.Scheduler.processSingleMessage('m_missed_forum_disabled_tab');
   assert.equal(resForumNotEnabled.appliedGmailCategory, '');
 
-  // Notifications default label binds to CATEGORY_UPDATES
+  // All 4 Gmail native-tab default labels are bound 1-to-1 with 2-char Chinese names
   const notifLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'notifications');
+  const socialLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'social');
+  const forumsLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'forums');
+  assert.equal(promoLabel.name, '🏷️ 推广');
+  assert.equal(notifLabel.name, '🔔 动态');
   assert.equal(notifLabel.gmailCategory, 'CATEGORY_UPDATES');
+  assert.equal(socialLabel.name, '👥 社交');
+  assert.equal(socialLabel.gmailCategory, 'CATEGORY_SOCIAL');
+  assert.equal(forumsLabel.name, '🗨️ 论坛');
+  assert.equal(forumsLabel.gmailCategory, 'CATEGORY_FORUMS');
 
   // 4. User can explicitly unbind Promotions (gmailCategory='') and it stays unbound (even if AI suggests CATEGORY_PROMOTIONS)
   env.ctx.onSaveLabelDetailAction({

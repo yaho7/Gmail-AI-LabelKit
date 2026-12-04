@@ -141,6 +141,8 @@ var UITheme = (function () {
       personal: CardService.Icon.PERSON,
       notifications: CardService.Icon.EMAIL,
       newsletters: CardService.Icon.BOOKMARK,
+      forums: CardService.Icon.BOOKMARK,
+      social: CardService.Icon.TICKET,
       promotions: CardService.Icon.OFFER
     };
     return icon(map[key] || CardService.Icon.STAR);

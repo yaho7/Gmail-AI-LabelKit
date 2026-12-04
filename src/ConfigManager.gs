@@ -234,6 +234,8 @@ var ConfigManager = (function () {
       if (l && typeof l === 'object' && (!l.gmailCategory) && !l.gmailCategoryExplicitNone) {
         if (l.key === 'promotions') return Object.assign({}, l, { gmailCategory: 'CATEGORY_PROMOTIONS' });
         if (l.key === 'notifications') return Object.assign({}, l, { gmailCategory: 'CATEGORY_UPDATES' });
+        if (l.key === 'social') return Object.assign({}, l, { gmailCategory: 'CATEGORY_SOCIAL' });
+        if (l.key === 'forums') return Object.assign({}, l, { gmailCategory: 'CATEGORY_FORUMS' });
       }
       return l;
     }) : [];
@@ -357,6 +359,10 @@ var ConfigManager = (function () {
               gmailCat = 'CATEGORY_PROMOTIONS';
             } else if (l.key === 'notifications') {
               gmailCat = 'CATEGORY_UPDATES';
+            } else if (l.key === 'social') {
+              gmailCat = 'CATEGORY_SOCIAL';
+            } else if (l.key === 'forums') {
+              gmailCat = 'CATEGORY_FORUMS';
             }
           }
           return {

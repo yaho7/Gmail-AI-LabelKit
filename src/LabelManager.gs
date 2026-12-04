@@ -30,11 +30,11 @@ var LabelManager = (function () {
     { id: 'blue', nameZh: '亮蓝（订单）', nameEn: 'Blue', backgroundColor: '#4a86e8', textColor: '#ffffff' },
     { id: 'red', nameZh: '警示红（安全）', nameEn: 'Red', backgroundColor: '#fb4c2f', textColor: '#ffffff' },
     { id: 'purple', nameZh: '优雅紫（日程）', nameEn: 'Purple', backgroundColor: '#a479e2', textColor: '#ffffff' },
-    { id: 'orange', nameZh: '暖橙（支持）', nameEn: 'Orange', backgroundColor: '#ffad47', textColor: '#000000' },
+    { id: 'orange', nameZh: '暖橙（社交）', nameEn: 'Orange', backgroundColor: '#ffad47', textColor: '#000000' },
     { id: 'teal', nameZh: '青蓝（协作）', nameEn: 'Teal', backgroundColor: '#2da2bb', textColor: '#ffffff' },
     { id: 'pink', nameZh: '柔粉（个人）', nameEn: 'Pink', backgroundColor: '#f691b3', textColor: '#000000' },
-    { id: 'soft_blue', nameZh: '浅灰蓝（通知）', nameEn: 'Soft Blue', backgroundColor: '#c9daf8', textColor: '#0d3472' },
-    { id: 'yellow', nameZh: '明黄（资讯）', nameEn: 'Yellow', backgroundColor: '#fad165', textColor: '#000000' },
+    { id: 'soft_blue', nameZh: '浅灰蓝（动态）', nameEn: 'Soft Blue', backgroundColor: '#c9daf8', textColor: '#0d3472' },
+    { id: 'yellow', nameZh: '明黄（论坛）', nameEn: 'Yellow', backgroundColor: '#fad165', textColor: '#000000' },
     { id: 'gray', nameZh: '浅灰（推广）', nameEn: 'Light Gray', backgroundColor: '#e7e7e7', textColor: '#464646' }
   ];
 
@@ -162,16 +162,16 @@ var LabelManager = (function () {
     { id: 'travel', icon: '✈️', nameZh: '✈️ 差旅出行', nameEn: '✈️ Travel' },
     { id: 'idea', icon: '💡', nameZh: '💡 灵感收藏', nameEn: '💡 Ideas' },
     { id: 'misc', icon: '🧩', nameZh: '🧩 其他分类', nameEn: '🧩 Other' },
-    { id: 'finance', icon: '💳', nameZh: '💳 财务账单', nameEn: '💳 Finance' },
-    { id: 'orders', icon: '📦', nameZh: '📦 订单物流', nameEn: '📦 Orders' },
-    { id: 'security', icon: '🛡️', nameZh: '🛡️ 账号安全', nameEn: '🛡️ Security' },
-    { id: 'schedule', icon: '📅', nameZh: '📅 日程预约', nameEn: '📅 Schedule' },
-    { id: 'support', icon: '🎧', nameZh: '🎧 服务支持', nameEn: '🎧 Support' },
-    { id: 'documents', icon: '📄', nameZh: '📄 文件协作', nameEn: '📄 Documents' },
-    { id: 'personal', icon: '💬', nameZh: '💬 个人通信', nameEn: '💬 Personal' },
-    { id: 'notifications', icon: '🔔', nameZh: '🔔 系统通知', nameEn: '🔔 Notifications' },
-    { id: 'newsletters', icon: '📰', nameZh: '📰 订阅资讯', nameEn: '📰 Newsletters' },
-    { id: 'promotions', icon: '🏷️', nameZh: '🏷️ 营销推广', nameEn: '🏷️ Promotions' }
+    { id: 'finance', icon: '💳', nameZh: '💳 财务', nameEn: '💳 Finance' },
+    { id: 'security', icon: '🛡️', nameZh: '🛡️ 安全', nameEn: '🛡️ Security' },
+    { id: 'orders', icon: '📦', nameZh: '📦 订单', nameEn: '📦 Orders' },
+    { id: 'schedule', icon: '📅', nameZh: '📅 日程', nameEn: '📅 Schedule' },
+    { id: 'documents', icon: '📄', nameZh: '📄 协作', nameEn: '📄 Work' },
+    { id: 'personal', icon: '💬', nameZh: '💬 个人', nameEn: '💬 Personal' },
+    { id: 'notifications', icon: '🔔', nameZh: '🔔 动态', nameEn: '🔔 Updates' },
+    { id: 'promotions', icon: '🏷️', nameZh: '🏷️ 推广', nameEn: '🏷️ Promotions' },
+    { id: 'social', icon: '👥', nameZh: '👥 社交', nameEn: '👥 Social' },
+    { id: 'forums', icon: '🗨️', nameZh: '🗨️ 论坛', nameEn: '🗨️ Forums' }
   ];
 
   function getIconPresetById(id) {
@@ -230,117 +230,133 @@ var LabelManager = (function () {
     return parts.join('/');
   }
 
+  // 6 Primary core labels + 4 Gmail native-tab aligned labels (1-to-1 with Promotions/Updates/Social/Forums)
   var DEFAULT_SEMANTIC_TAXONOMY = [
     {
       key: 'finance',
       icon: '💳',
-      nameZh: '财务账单',
+      nameZh: '财务',
       nameEn: 'Finance',
-      descriptionZh: '付款、账单、发票、退款、银行交易、订阅续费',
-      descriptionEn: 'Payments, bills, invoices, refunds, bank transactions, subscription renewals',
-      aliases: ['账单', '财务', '发票', '报销', '银行', '付款', '订阅', 'finance', 'billing', 'invoice', 'invoices', 'receipts', 'payment', 'payments', 'bank'],
+      legacyNamesZh: ['财务账单'],
+      descriptionZh: '银行账单、信用卡、发票、扣款、报销、税务及待支付/续费提醒',
+      descriptionEn: 'Bills, invoices, receipts, bank transactions, tax, and payment/renewal reminders',
+      aliases: ['财务', '财务账单', '账单', '发票', '报销', '银行', '付款', 'finance', 'billing', 'invoice', 'invoices', 'receipts', 'payment', 'payments', 'bank'],
       defaultColorId: 'green',
-      protectedCategory: false
-    },
-    {
-      key: 'orders',
-      icon: '📦',
-      nameZh: '订单物流',
-      nameEn: 'Orders',
-      descriptionZh: '商品购买、订单确认、物流、配送、退换货',
-      descriptionEn: 'Purchases, order confirmations, shipping, delivery tracking, returns & exchanges',
-      aliases: ['订单', '物流', '快递', '购物', '配送', '退换货', 'orders', 'order', 'shipping', 'delivery', 'shopping', 'packages'],
-      defaultColorId: 'blue',
       protectedCategory: false
     },
     {
       key: 'security',
       icon: '🛡️',
-      nameZh: '账号安全',
+      nameZh: '安全',
       nameEn: 'Security',
-      descriptionZh: '身份验证、异常登录、密码重置、安全告警',
-      descriptionEn: 'Identity verification, unusual logins, password resets, security alerts',
+      legacyNamesZh: ['账号安全'],
+      descriptionZh: '验证码、身份验证、异常登录、密码重置与安全告警',
+      descriptionEn: 'Verification codes, identity checks, unusual logins, password resets, security alerts',
       aliases: ['安全', '账号安全', '验证码', '登录', 'security', 'auth', 'alerts', 'account'],
       defaultColorId: 'red',
       protectedCategory: true
     },
     {
-      key: 'schedule',
-      icon: '📅',
-      nameZh: '日程预约',
-      nameEn: 'Schedule',
-      descriptionZh: '会议、预约、活动、旅行及行程安排',
-      descriptionEn: 'Meetings, appointments, events, travel bookings, and itineraries',
-      aliases: ['日程', '会议', '预约', '行程', '旅行', '机票', '酒店', 'schedule', 'calendar', 'meetings', 'travel', 'trips', 'events'],
-      defaultColorId: 'purple',
+      key: 'orders',
+      icon: '📦',
+      nameZh: '订单',
+      nameEn: 'Orders',
+      legacyNamesZh: ['订单物流'],
+      descriptionZh: '商品购买、订单确认、发货、快递物流及售后退换货',
+      descriptionEn: 'Purchases, order confirmations, shipping, delivery tracking, returns & exchanges',
+      aliases: ['订单', '订单物流', '物流', '快递', '购物', '配送', '退换货', 'orders', 'order', 'shipping', 'delivery', 'shopping', 'packages'],
+      defaultColorId: 'blue',
       protectedCategory: false
     },
     {
-      key: 'support',
-      icon: '🎧',
-      nameZh: '服务支持',
-      nameEn: 'Support',
-      descriptionZh: '客服、工单、售后、问题反馈及服务故障',
-      descriptionEn: 'Customer service, support tickets, after-sales, feedback, and service incidents',
-      aliases: ['客服', '工单', '售后', '支持', '服务支持', '故障', 'support', 'tickets', 'helpdesk', 'service'],
-      defaultColorId: 'orange',
+      key: 'schedule',
+      icon: '📅',
+      nameZh: '日程',
+      nameEn: 'Schedule',
+      legacyNamesZh: ['日程预约'],
+      descriptionZh: '会议邀请、预约、机票酒店行程及活动安排',
+      descriptionEn: 'Meetings, appointments, events, travel bookings, and itineraries',
+      aliases: ['日程', '日程预约', '会议', '预约', '行程', '旅行', '机票', '酒店', 'schedule', 'calendar', 'meetings', 'travel', 'trips', 'events'],
+      defaultColorId: 'purple',
       protectedCategory: false
     },
     {
       key: 'documents',
       icon: '📄',
-      nameZh: '文件协作',
-      nameEn: 'Documents',
-      descriptionZh: '文件共享、资料、审批及协作邀请',
-      descriptionEn: 'Shared files, documents, approvals, and collaboration invitations',
-      aliases: ['文件', '文档', '协作', '资料', '审批', '合同', 'documents', 'docs', 'files', 'collaboration', 'drive'],
+      nameZh: '协作',
+      nameEn: 'Work',
+      legacyNamesZh: ['文件协作', '工作协作', '服务支持'],
+      legacyNamesEn: ['Documents', 'Support'],
+      descriptionZh: '工作沟通、文档共享、审批合同、工单及客户服务支持',
+      descriptionEn: 'Work docs, shared files, approvals, contracts, support tickets & project collaboration',
+      aliases: ['协作', '工作协作', '文件协作', '服务支持', '文件', '文档', '审批', '合同', '客服', '工单', '售后', 'work', 'documents', 'docs', 'files', 'collaboration', 'drive', 'support', 'tickets', 'helpdesk'],
       defaultColorId: 'teal',
       protectedCategory: false
     },
     {
       key: 'personal',
       icon: '💬',
-      nameZh: '个人通信',
+      nameZh: '个人',
       nameEn: 'Personal',
-      descriptionZh: '具有实际交流性质的人际往来邮件',
-      descriptionEn: 'Genuine person-to-person human correspondence and conversations',
-      aliases: ['个人', '私信', '朋友', '家人', '个人通信', 'personal', 'people', 'family', 'friends'],
+      legacyNamesZh: ['个人通信'],
+      descriptionZh: '具有实际交流性质的真实人际往来与一对一直接通信',
+      descriptionEn: 'Genuine person-to-person human correspondence and direct conversations',
+      aliases: ['个人', '个人通信', '私信', '朋友', '家人', 'personal', 'people', 'family', 'friends'],
       defaultColorId: 'pink',
       protectedCategory: false
     },
     {
       key: 'notifications',
       icon: '🔔',
-      nameZh: '系统通知',
-      nameEn: 'Notifications',
-      descriptionZh: '常规状态更新及不属于其他专属分类的系统通知',
-      descriptionEn: 'Routine status updates and automated notifications not covered by specific categories',
-      aliases: ['通知', '系统通知', '提醒', '动态', 'notifications', 'notification', 'updates', 'system'],
+      nameZh: '动态',
+      nameEn: 'Updates',
+      legacyNamesZh: ['系统通知', '系统动态'],
+      legacyNamesEn: ['Notifications'],
+      descriptionZh: '常规系统通知、自动状态更新、服务常规提醒与自动确认（对应 Gmail 动态）',
+      descriptionEn: 'Routine system notifications, automated status updates, and confirmations (Gmail Updates)',
+      aliases: ['动态', '系统动态', '系统通知', '通知', '提醒', 'updates', 'notifications', 'notification', 'system'],
       defaultColorId: 'soft_blue',
       defaultGmailCategory: 'CATEGORY_UPDATES',
       protectedCategory: false
     },
     {
-      key: 'newsletters',
-      icon: '📰',
-      nameZh: '订阅资讯',
-      nameEn: 'Newsletters',
-      descriptionZh: '新闻、文章、定期简报及内容订阅',
-      descriptionEn: 'News, articles, periodic digests, and editorial subscriptions',
-      aliases: ['订阅', '资讯', '周刊', '简报', '新闻', '文章', 'newsletters', 'newsletter', 'digest', 'reading', 'news'],
-      defaultColorId: 'yellow',
+      key: 'promotions',
+      icon: '🏷️',
+      nameZh: '推广',
+      nameEn: 'Promotions',
+      legacyNamesZh: ['营销推广'],
+      descriptionZh: '商业广告、促销折扣、优惠券及品牌营销邮件（对应 Gmail 推广）',
+      descriptionEn: 'Commercial ads, coupons, discounts, sales, and marketing emails (Gmail Promotions)',
+      aliases: ['推广', '营销推广', '营销', '促销', '广告', '优惠', 'promotions', 'promo', 'deals', 'marketing', 'offers'],
+      defaultColorId: 'gray',
+      defaultGmailCategory: 'CATEGORY_PROMOTIONS',
       protectedCategory: false
     },
     {
-      key: 'promotions',
-      icon: '🏷️',
-      nameZh: '营销推广',
-      nameEn: 'Promotions',
-      descriptionZh: '商业广告、优惠券、促销及营销邮件',
-      descriptionEn: 'Commercial ads, coupons, discounts, sales, and marketing emails',
-      aliases: ['营销', '促销', '广告', '优惠', '推广', 'promotions', 'promo', 'deals', 'marketing', 'offers'],
-      defaultColorId: 'gray',
-      defaultGmailCategory: 'CATEGORY_PROMOTIONS',
+      key: 'social',
+      icon: '👥',
+      nameZh: '社交',
+      nameEn: 'Social',
+      legacyNamesZh: ['社交互动'],
+      descriptionZh: '社交平台点赞、评论、@提及、关注及好友社区动态（对应 Gmail 社交）',
+      descriptionEn: 'Social network likes, comments, mentions, followers, and community activity (Gmail Social)',
+      aliases: ['社交', '社交互动', '互动', '评论', '点赞', '关注', '好友', 'social', 'mentions', 'followers', 'linkedin', 'twitter', 'youtube'],
+      defaultColorId: 'orange',
+      defaultGmailCategory: 'CATEGORY_SOCIAL',
+      protectedCategory: false
+    },
+    {
+      key: 'forums',
+      icon: '🗨️',
+      nameZh: '论坛',
+      nameEn: 'Forums',
+      legacyNamesZh: ['论坛订阅', '订阅资讯'],
+      legacyNamesEn: ['Newsletters'],
+      descriptionZh: '社区论坛、邮件列表、开源讨论及定期资讯/周刊订阅（对应 Gmail 论坛）',
+      descriptionEn: 'Online forums, mailing lists, open-source groups, and periodic newsletters/digests (Gmail Forums)',
+      aliases: ['论坛', '论坛订阅', '订阅资讯', '社区', '讨论', '邮件列表', '订阅', '资讯', '周刊', '简报', 'forums', 'forum', 'groups', 'mailing list', 'newsletters', 'newsletter', 'digest'],
+      defaultColorId: 'yellow',
+      defaultGmailCategory: 'CATEGORY_FORUMS',
       protectedCategory: false
     }
   ];
@@ -355,29 +371,47 @@ var LabelManager = (function () {
   }
 
   function getPlainBuiltInNames(def) {
-    return [def.nameZh, def.nameEn, def.nameZh + ' / ' + def.nameEn];
+    var names = [def.nameZh, def.nameEn, def.nameZh + ' / ' + def.nameEn];
+    var legacyZh = Array.isArray(def.legacyNamesZh) ? def.legacyNamesZh : [];
+    var legacyEn = Array.isArray(def.legacyNamesEn) ? def.legacyNamesEn : [];
+    for (var i = 0; i < legacyZh.length; i++) {
+      names.push(legacyZh[i]);
+      names.push(legacyZh[i] + ' / ' + def.nameEn);
+    }
+    for (var j = 0; j < legacyEn.length; j++) {
+      names.push(legacyEn[j]);
+      names.push(def.nameZh + ' / ' + legacyEn[j]);
+    }
+    return names;
   }
 
   function getAllBuiltInNames(def) {
     var plain = getPlainBuiltInNames(def);
-    if (!def.icon) return plain;
-    return plain.concat([
-      def.icon + ' ' + def.nameZh,
-      def.icon + ' ' + def.nameEn,
-      def.icon + ' ' + def.nameZh + ' / ' + def.nameEn
-    ]);
+    var icons = def.icon ? [def.icon] : [];
+    if (def.key === 'forums') icons.push('📰');
+    if (def.key === 'documents') icons.push('🎧');
+    var out = plain.slice();
+    for (var k = 0; k < icons.length; k++) {
+      for (var i = 0; i < plain.length; i++) {
+        out.push(icons[k] + ' ' + plain[i]);
+      }
+    }
+    return out;
   }
 
   /**
    * If a default label still uses one of the plain built-in names without an icon
-   * (e.g. "财务账单" or "Finance"), upgrades it in Gmail to include its category icon.
+   * (e.g. "财务" or legacy "财务账单" or "Finance"), upgrades it in Gmail to include its category icon.
    * Never touches user-customized names or labels that already have an emoji/icon.
    */
   function maybeUpgradePlainDefaultLabelIcon(gmailLabelId, currentName, def) {
     if (!gmailLabelId || !currentName || !def || !def.icon) return currentName;
     var plain = getPlainBuiltInNames(def);
     if (plain.indexOf(currentName) === -1) return currentName;
-    var target = def.icon + ' ' + currentName;
+    var isCurrentEn = currentName === def.nameEn || (Array.isArray(def.legacyNamesEn) && def.legacyNamesEn.indexOf(currentName) !== -1);
+    var isBilingual = currentName.indexOf(' / ') !== -1;
+    var canonicalBase = isBilingual ? (def.nameZh + ' / ' + def.nameEn) : (isCurrentEn ? def.nameEn : def.nameZh);
+    var target = def.icon + ' ' + canonicalBase;
     try {
       var patched = GmailService.updateLabelName(gmailLabelId, target);
       return (patched && patched.name) || target;

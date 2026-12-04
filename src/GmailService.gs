@@ -279,7 +279,8 @@ var GmailService = (function () {
       return { modified: false, resultingLabelIds: null };
     }
     var removeAllBody = { removeLabelIds: GMAIL_CATEGORY_LABEL_IDS.slice() };
-    var addTargetBody = { addLabelIds: [targetId] };
+    var otherCats = GMAIL_CATEGORY_LABEL_IDS.filter(function (c) { return c !== targetId; });
+    var addTargetBody = { addLabelIds: [targetId], removeLabelIds: otherCats };
 
     if (threadId) {
       Gmail.Users.Threads.modify(removeAllBody, 'me', String(threadId));

@@ -268,7 +268,7 @@ test('9. Multi-label action conflict always chooses the most conservative level'
   const cfg = env.ctx.ConfigManager.getConfig();
   const notifLabel = cfg.labels.find((l) => l.key === 'notifications');
   const secLabel = cfg.labels.find((l) => l.key === 'security');
-  const newsLabel = cfg.labels.find((l) => l.key === 'newsletters');
+  const newsLabel = cfg.labels.find((l) => l.key === 'forums');
 
   // Notifications = auto_archive, Newsletters = silent_read, Security = label_only
   env.ctx.LabelManager.updateLabelSetting(notifLabel.gmailLabelId, { automationLevel: 'auto_archive' });
@@ -536,7 +536,7 @@ test('17. Full i18n: English locale generates English labels & descriptions, swi
   assert.equal(planEn.suggestedCreate.length, 10);
   const finEn = planEn.suggestedCreate.find((l) => l.key === 'finance');
   assert.equal(finEn.name, '💳 Finance');
-  assert.ok(finEn.description.includes('Payments, bills, invoices'));
+  assert.ok(finEn.description.includes('Bills, invoices, receipts'));
 
   env.ctx.LabelManager.applyInitializationPlan(planEn, 'ALL', []);
   const liveFinance = env.state.labels.find((l) => l.name === '💳 Finance');
@@ -557,8 +557,8 @@ test('17. Full i18n: English locale generates English labels & descriptions, swi
     }
   });
   const liveRenamed = env.state.labels.find((l) => l.id === liveFinance.id);
-  assert.equal(liveRenamed.name, '💳 财务账单');
+  assert.equal(liveRenamed.name, '💳 财务');
   const updatedCfg = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'finance');
-  assert.equal(updatedCfg.name, '💳 财务账单');
-  assert.ok(updatedCfg.description.includes('付款、账单'));
+  assert.equal(updatedCfg.name, '💳 财务');
+  assert.ok(updatedCfg.description.includes('银行账单'));
 });

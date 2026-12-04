@@ -55,7 +55,7 @@ test('UI 2.0: 3-step onboarding enforces consent + Test Connection, then renders
     commonEventObject: { userLocale: 'zh-CN' },
     parameters: { mode: 'default', namingStyle: 'zh', fromOnboarding: 'true' },
     formInputs: {
-      confirmedCreateKeys: ['finance', 'orders', 'security', 'schedule', 'support', 'documents', 'personal', 'notifications', 'newsletters', 'promotions'],
+      confirmedCreateKeys: ['finance', 'security', 'orders', 'schedule', 'documents', 'personal', 'notifications', 'promotions', 'social', 'forums'],
       confirmedExtraIds: []
     }
   });
@@ -149,7 +149,7 @@ test('UI 2.0: 3-step onboarding enforces consent + Test Connection, then renders
   assert.ok(env.state.messages.ctx_msg_1.labelIds.includes(financeLabel.gmailLabelId));
   // Result is rendered inline in the card instead of a bottom snackbar that covers the FixedFooter
   assert.equal(manualResp.notification, undefined);
-  assert.ok(manualResp.navigation.updateCard.sections[2].widgets[0].text.includes('财务账单'));
+  assert.ok(manualResp.navigation.updateCard.sections[2].widgets[0].text.includes('财务'));
 
   // Add AI/Skip label via contextual action
   ctx.onAddAiSkipLabelAction({

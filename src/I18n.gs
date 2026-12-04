@@ -167,7 +167,7 @@ var I18n = (function () {
       syncGmailCatMoreSuffix: '，还有更多可再点一次继续',
       syncGmailCatLocked: '当前已有任务正在运行，请稍后重试。',
       labelIconsToggle: '分类标签显示图标前缀',
-      labelIconsToggleHint: '开启后默认标签带语义图标（如 💳 财务账单），关闭则使用纯文字名称',
+      labelIconsToggleHint: '开启后默认标签带语义图标（如 💳 财务），关闭则使用纯文字名称',
       labelIconsEnabledMsg: '已开启标签图标（已更新 {n} 个默认标签）',
       labelIconsDisabledMsg: '已关闭标签图标（已恢复 {n} 个默认标签为纯文字）',
       btnApplyDefaultColors: '为默认标签应用推荐图标与配色',

@@ -148,11 +148,11 @@ var RuleEngine = (function () {
     }
 
     // Never auto-demote emails matched to core Primary categories (finance, orders, security, schedule, support, documents, personal)
-    // or labels the user explicitly unbound (e.g. promotions/notifications with gmailCategory === '')
+    // or labels the user explicitly unbound (e.g. promotions/notifications/social/forums with gmailCategory === '')
     for (var k = 0; k < configs.length; k++) {
       var key = configs[k].key ? String(configs[k].key) : '';
       if (PRIMARY_KEEP_DEFAULT_KEYS[key]) return '';
-      if ((key === 'promotions' || key === 'notifications') && configs[k].gmailCategory === '') return '';
+      if ((key === 'promotions' || key === 'notifications' || key === 'social' || key === 'forums') && configs[k].gmailCategory === '') return '';
     }
     return aiCat;
   }
