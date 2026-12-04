@@ -404,7 +404,10 @@ var ConfigManager = (function () {
       if (partialUpdate && partialUpdate.apiHealth && StateManager.setApiHealth) {
         StateManager.setApiHealth(normalized.apiHealth);
       }
-      StateManager.writeChunkedJson(CONFIG_KEY, normalized);
+      var written = StateManager.writeChunkedJson(CONFIG_KEY, normalized);
+      if (written === false) {
+        throw new Error('Failed to persist configuration to UserProperties.');
+      }
       return normalized;
     });
   }

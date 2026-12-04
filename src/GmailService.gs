@@ -284,52 +284,92 @@ var GmailService = (function () {
     var addTargetBody = { addLabelIds: [targetId], removeLabelIds: otherCats };
 
     if (threadId) {
-      // Snapshot each message's exact original CATEGORY_* labels BEFORE Step 1 so rollback restores per-message state accurately
+      // Mandatory complete per-message category snapshot BEFORE Step 1!
+      // NEVER execute destructive Step 1 (removeAll) if the snapshot cannot be captured completely.
       var perMsgSnapshot = [];
       try {
         var snapThread = Gmail.Users.Threads.get('me', String(threadId), { format: 'minimal' });
-        if (snapThread && Array.isArray(snapThread.messages)) {
-          for (var s = 0; s < snapThread.messages.length; s++) {
-            var sm = snapThread.messages[s];
-            if (!sm || !sm.id) continue;
-            var smIds = Array.isArray(sm.labelIds) ? sm.labelIds : [];
-            var smCats = smIds.filter(function (c) { return GMAIL_CATEGORY_LABEL_IDS.indexOf(c) !== -1; });
-            perMsgSnapshot.push({ id: String(sm.id), categories: smCats });
+        if (!snapThread || !Array.isArray(snapThread.messages) || snapThread.messages.length === 0) {
+          throw new Error('Empty thread snapshot');
+        }
+        for (var s = 0; s < snapThread.messages.length; s++) {
+          var sm = snapThread.messages[s];
+          if (!sm || !sm.id) {
+            throw new Error('Incomplete thread message entry in snapshot');
           }
+          var smIds = Array.isArray(sm.labelIds) ? sm.labelIds : [];
+          var smCats = smIds.filter(function (c) { return GMAIL_CATEGORY_LABEL_IDS.indexOf(c) !== -1; });
+          perMsgSnapshot.push({ id: String(sm.id), categories: smCats });
         }
       } catch (snapErr) {
-        // Fallback to caller-supplied previousCategories if snapshot read fails
+        var snapWrapped = new Error('Two-step reset aborted before Step 1 (snapshot failed): ' + (snapErr && snapErr.message ? snapErr.message : snapErr));
+        snapWrapped.snapshotFailed = true;
+        throw snapWrapped;
       }
 
       Gmail.Users.Threads.modify(removeAllBody, 'me', String(threadId));
       try {
         Gmail.Users.Threads.modify(addTargetBody, 'me', String(threadId));
       } catch (step2Err) {
-        var rolledBack = false;
-        if (perMsgSnapshot.length > 0) {
-          var allRestored = true;
-          for (var r = 0; r < perMsgSnapshot.length; r++) {
-            var entry = perMsgSnapshot[r];
-            if (entry.categories.length === 0) continue;
-            try {
-              Gmail.Users.Messages.modify({ addLabelIds: entry.categories }, 'me', entry.id);
-            } catch (rbPerMsgErr) {
-              allRestored = false;
-            }
-          }
-          rolledBack = allRestored;
-        } else {
-          var restoreIds = prevCats.length > 0 ? prevCats : [targetId];
+        var failedRollbackIds = [];
+        for (var r = 0; r < perMsgSnapshot.length; r++) {
+          var entry = perMsgSnapshot[r];
+          var unwantedCats = GMAIL_CATEGORY_LABEL_IDS.filter(function (c) {
+            return entry.categories.indexOf(c) === -1;
+          });
+          if (entry.categories.length === 0 && unwantedCats.length === 0) continue;
           try {
-            Gmail.Users.Threads.modify({ addLabelIds: restoreIds }, 'me', String(threadId));
-            rolledBack = true;
-          } catch (rbErr) {
-            // ignore secondary rollback failure
+            var rbBody = {};
+            if (entry.categories.length > 0) rbBody.addLabelIds = entry.categories.slice();
+            if (unwantedCats.length > 0) rbBody.removeLabelIds = unwantedCats;
+            Gmail.Users.Messages.modify(rbBody, 'me', entry.id);
+          } catch (rbPerMsgErr) {
+            failedRollbackIds.push(entry.id);
           }
         }
-        var wrappedErr = new Error('Two-step category add failed (rolledBack=' + rolledBack + '): ' + (step2Err && step2Err.message ? step2Err.message : step2Err));
+
+        // Verify post-rollback thread state matches the exact per-message original snapshot!
+        var rollbackVerified = false;
+        if (failedRollbackIds.length === 0) {
+          try {
+            var verifyRbThread = Gmail.Users.Threads.get('me', String(threadId), { format: 'minimal' });
+            var actualById = {};
+            var rbMsgs = (verifyRbThread && Array.isArray(verifyRbThread.messages)) ? verifyRbThread.messages : [];
+            for (var vm = 0; vm < rbMsgs.length; vm++) {
+              if (rbMsgs[vm] && rbMsgs[vm].id) {
+                var vIds = Array.isArray(rbMsgs[vm].labelIds) ? rbMsgs[vm].labelIds : [];
+                actualById[String(rbMsgs[vm].id)] = vIds
+                  .filter(function (c) { return GMAIL_CATEGORY_LABEL_IDS.indexOf(c) !== -1; })
+                  .sort()
+                  .join(',');
+              }
+            }
+            rollbackVerified = perMsgSnapshot.length > 0;
+            for (var vs = 0; vs < perMsgSnapshot.length; vs++) {
+              var expectedKey = perMsgSnapshot[vs].categories.slice().sort().join(',');
+              if (actualById[perMsgSnapshot[vs].id] !== expectedKey) {
+                rollbackVerified = false;
+                if (failedRollbackIds.indexOf(perMsgSnapshot[vs].id) === -1) {
+                  failedRollbackIds.push(perMsgSnapshot[vs].id);
+                }
+              }
+            }
+          } catch (verifyRbErr) {
+            rollbackVerified = false;
+          }
+        }
+
+        var rolledBack = failedRollbackIds.length === 0 && rollbackVerified;
+        var wrappedErr = new Error(
+          'Two-step category add failed (rolledBack=' + rolledBack +
+          ', rollbackVerified=' + rollbackVerified +
+          (failedRollbackIds.length > 0 ? ', failedIds=' + failedRollbackIds.join(',') : '') +
+          '): ' + (step2Err && step2Err.message ? step2Err.message : step2Err)
+        );
         wrappedErr.step2Failed = true;
         wrappedErr.rolledBack = rolledBack;
+        wrappedErr.rollbackVerified = rollbackVerified;
+        wrappedErr.failedRollbackIds = failedRollbackIds;
         throw wrappedErr;
       }
     } else if (messageId) {

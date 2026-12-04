@@ -172,6 +172,9 @@ function createGasEnv(options = {}) {
           for (const k of Object.keys(userPropsStore)) delete userPropsStore[k];
         }
         for (const [k, v] of Object.entries(map)) {
+          if (state.propertyWriteErrorHandler) {
+            state.propertyWriteErrorHandler(k, v);
+          }
           const s = String(v);
           if (Buffer.byteLength(s, 'utf8') > 9000) {
             throw new Error('Property value exceeds 9KB limit: ' + k);
@@ -319,6 +322,9 @@ function createGasEnv(options = {}) {
           return JSON.parse(JSON.stringify(msg));
         },
         modify: (body, _userId, id) => {
+          if (state.messagesModifyHandler) {
+            return state.messagesModifyHandler(body, id);
+          }
           const msg = state.messages[id];
           if (!msg) throw new Error('Message not found: ' + id);
           state.modifyCalls.push({ messageId: id, addLabelIds: body.addLabelIds || [], removeLabelIds: body.removeLabelIds || [] });

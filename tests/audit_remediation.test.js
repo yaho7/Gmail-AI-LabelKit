@@ -993,3 +993,300 @@ test('A18 (#11, #12, #15, #22): Unrecoverable storage corruption halts formal ru
   assert.equal(halted.status, 'storage_corrupted');
   assert.ok(halted.corruptedKeys.some((c) => c.key === 'ALK_STATE_PENDING_QUEUE'));
 });
+
+test('A19 (#1, #4): scheduleCategoryRetry failure (queue full OR storage write failure) FORBIDS marking processed, removing pending, or clearing AI decision', () => {
+  const env = setupAuditEnv();
+  const promoLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'promotions');
+  const now = Date.now();
+
+  env.state.urlFetchHandler = () => ({
+    statusCode: 200,
+    body: {
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            label_ids: [promoLabel.gmailLabelId],
+            gmail_category: 'CATEGORY_PROMOTIONS',
+            priority: 'low',
+            requires_action: false,
+            requires_reply: false,
+            requires_attention: false,
+            uncertain: false,
+            reason: '促销广告'
+          })
+        }
+      }]
+    }
+  });
+
+  // Case 1: Storage write fails on ALK_STATE_CATEGORY_RETRY_QUEUE during full runScheduledCheck()
+  env.makeMessage({ id: 'm_cat_write_fail', threadId: 'th_cat_wf', subject: 'Deal', bodyText: 'Save 30%', labelIds: ['INBOX', 'CATEGORY_PERSONAL'] });
+  env.state.historyRecords = [{ messagesAdded: [{ message: { id: 'm_cat_write_fail' } }] }];
+  env.state.threadsGetHandler = () => { throw new Error('503 Thread meta unavailable'); };
+  env.state.propertyWriteErrorHandler = (key) => {
+    if (key.startsWith('ALK_STATE_CATEGORY_RETRY_QUEUE')) {
+      throw new Error('Simulated UserProperties quota failure');
+    }
+  };
+
+  const run1 = env.ctx.Scheduler.runScheduledCheck({ nowMs: now });
+  assert.equal(run1.errors, 1);
+  // MUST NOT be marked processed, MUST stay in pendingQueue, and MUST keep cached 0-token AI decision!
+  assert.equal(env.ctx.StateManager.isMessageProcessed('m_cat_write_fail'), false);
+  assert.ok(env.ctx.StateManager.getPendingQueue().some((i) => i.messageId === 'm_cat_write_fail'));
+  assert.ok(env.ctx.StateManager.getPendingDecision('m_cat_write_fail', now));
+  assert.equal(env.state.urlFetchCalls.length, 1);
+
+  // Recovery: storage & threadsGet recover -> next runScheduledCheck completes using cached decision at ZERO AI calls!
+  env.state.propertyWriteErrorHandler = null;
+  env.state.threadsGetHandler = null;
+  env.state.historyRecords = [];
+  const run2 = env.ctx.Scheduler.runScheduledCheck({ nowMs: now + 60000 });
+  assert.equal(run2.classified, 1);
+  assert.equal(env.state.urlFetchCalls.length, 1); // 0 additional AI calls!
+  assert.equal(env.ctx.StateManager.isMessageProcessed('m_cat_write_fail'), true);
+  assert.equal(env.ctx.StateManager.getPendingQueue().length, 0);
+  assert.ok(env.state.messages.m_cat_write_fail.labelIds.includes('CATEGORY_PROMOTIONS'));
+});
+
+test('A20 (#2, #9): Both retry queue and failed queue full simultaneously NEVER drops tasks; failed inspection & requeue work for both queues', () => {
+  const env = setupAuditEnv();
+  const now = Date.now();
+
+  // 1. Standard retryQueue & failedQueue BOTH full -> exhausting m_std_1 MUST NOT remove it from retryQueue!
+  env.ctx.StateManager.addFailedTask('m_failed_cap_1', 'old_err', 3, now, { maxItems: 1 });
+  env.ctx.StateManager.scheduleRetry('m_std_1', 'e1', now, { maxItems: 1, maxFailedItems: 1 });
+  env.ctx.StateManager.scheduleRetry('m_std_1', 'e2', now + 1000, { maxItems: 1, maxFailedItems: 1 });
+  env.ctx.StateManager.scheduleRetry('m_std_1', 'e3', now + 2000, { maxItems: 1, maxFailedItems: 1 });
+  const stdFullHandoff = env.ctx.StateManager.scheduleRetry('m_std_1', 'e4', now + 3000, { maxItems: 1, maxFailedItems: 1 });
+  assert.equal(stdFullHandoff.movedToFailed, false);
+  assert.equal(stdFullHandoff.queueFull, true);
+  // m_std_1 MUST STILL be preserved in retryQueue!
+  assert.ok(env.ctx.StateManager.getRetryQueue().some((i) => i.messageId === 'm_std_1'));
+  assert.equal(env.ctx.StateManager.getFailedQueue().length, 1);
+
+  // 2. Category retryQueue & categoryFailedQueue BOTH full -> exhausting m_cat_1 MUST NOT remove it from categoryRetryQueue!
+  env.ctx.StateManager.addCategoryFailedTask({ messageId: 'm_cat_fail_cap_1', targetCategory: 'CATEGORY_UPDATES', lastError: 'old' }, { maxItems: 1 });
+  env.ctx.StateManager.scheduleCategoryRetry('m_cat_1', 'th_1', 'CATEGORY_UPDATES', 'e1', now, { maxItems: 1, maxFailedItems: 1 });
+  env.ctx.StateManager.scheduleCategoryRetry('m_cat_1', 'th_1', 'CATEGORY_UPDATES', 'e2', now + 1000, { maxItems: 1, maxFailedItems: 1 });
+  env.ctx.StateManager.scheduleCategoryRetry('m_cat_1', 'th_1', 'CATEGORY_UPDATES', 'e3', now + 2000, { maxItems: 1, maxFailedItems: 1 });
+  const catFullHandoff = env.ctx.StateManager.scheduleCategoryRetry('m_cat_1', 'th_1', 'CATEGORY_UPDATES', 'e4', now + 3000, { maxItems: 1, maxFailedItems: 1 });
+  assert.equal(catFullHandoff.movedToFailed, false);
+  assert.equal(catFullHandoff.queueFull, true);
+  assert.ok(env.ctx.StateManager.getCategoryRetryQueue().some((i) => i.messageId === 'm_cat_1'));
+  assert.equal(env.ctx.StateManager.getCategoryFailedQueue().length, 1);
+
+  // 3. Scheduler inspection & requeue APIs for BOTH failed queues (#9)
+  const summary = env.ctx.Scheduler.getFailedTasksSummary();
+  assert.equal(summary.failedCount, 1);
+  assert.equal(summary.categoryFailedCount, 1);
+  assert.equal(summary.totalFailed, 2);
+
+  const reqStd = env.ctx.Scheduler.requeueFailedTasks({ nowMs: now + 5000 });
+  assert.equal(reqStd.status, 'ok');
+  assert.equal(reqStd.requeued, 1);
+  assert.equal(env.ctx.StateManager.getFailedQueue().length, 0);
+
+  const reqCat = env.ctx.Scheduler.requeueCategoryFailedTasks({ nowMs: now + 5000 });
+  assert.equal(reqCat.status, 'ok');
+  assert.equal(reqCat.requeued, 1);
+  assert.equal(env.ctx.StateManager.getCategoryFailedQueue().length, 0);
+  assert.ok(env.ctx.StateManager.getCategoryRetryQueue().some((i) => i.messageId === 'm_cat_fail_cap_1'));
+});
+
+test('A21 (#3): Critical storage protection covers batch state, failed queues & decision cache (halts runScheduledCheck on corruption)', () => {
+  const env = setupAuditEnv();
+
+  // Corrupt ALK_STATE_BATCH_STATE without backup -> MUST halt formal runScheduledCheck!
+  env.userPropsStore['ALK_STATE_BATCH_STATE__N'] = '1';
+  env.userPropsStore['ALK_STATE_BATCH_STATE__0'] = '{CORRUPT_BATCH';
+  delete env.userPropsStore['ALK_STATE_BATCH_STATE__BAK_N'];
+
+  const halted = env.ctx.Scheduler.runScheduledCheck();
+  assert.equal(halted.status, 'storage_corrupted');
+  assert.ok(halted.corruptedKeys.some((c) => c.key === 'ALK_STATE_BATCH_STATE'));
+});
+
+test('A22 (#5): Category sync detects thread changes (new reply in Primary) and does NOT blindly skip on old reset marker', () => {
+  const env = setupAuditEnv();
+  const notifLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'notifications');
+
+  // Message 1 was previously verified when thread had 1 message
+  env.makeMessage({
+    id: 'm_th_evolve_1',
+    threadId: 'th_evolve',
+    subject: 'Update',
+    bodyText: 'Msg 1',
+    labelIds: ['INBOX', 'CATEGORY_UPDATES', notifLabel.gmailLabelId]
+  });
+  env.ctx.StateManager.markCategoryResetDone('m_th_evolve_1', {
+    threadId: 'th_evolve',
+    targetCategory: 'CATEGORY_UPDATES',
+    threadMessageCount: 1
+  });
+
+  // Now a 2nd reply joins the same thread in CATEGORY_PERSONAL -> sync MUST NOT skip m_th_evolve_1!
+  env.makeMessage({
+    id: 'm_th_evolve_2',
+    threadId: 'th_evolve',
+    subject: 'Re: Update',
+    bodyText: 'Msg 2',
+    labelIds: ['INBOX', 'CATEGORY_PERSONAL']
+  });
+
+  const syncRes = env.ctx.Scheduler.syncLabeledEmailsToGmailCategories({ gmailLabelId: notifLabel.gmailLabelId });
+  assert.equal(syncRes.moved, 1);
+  assert.ok(env.state.messages.m_th_evolve_2.labelIds.includes('CATEGORY_UPDATES'));
+  assert.ok(!env.state.messages.m_th_evolve_2.labelIds.includes('CATEGORY_PERSONAL'));
+});
+
+test('A23 (#6): Two-step reset aborts BEFORE Step 1 if snapshot fails, and reports failedRollbackIds on partial rollback failure', () => {
+  const env = setupAuditEnv();
+
+  // 1. Snapshot failure -> ABORT BEFORE Step 1 (0 Threads.modify calls!)
+  env.makeMessage({ id: 'm_snap_fail', threadId: 'th_snap_fail', subject: 'X', bodyText: 'Y', labelIds: ['INBOX', 'CATEGORY_UPDATES'] });
+  env.state.threadsGetHandler = () => { throw new Error('503 Snapshot read error'); };
+  env.state.threadModifyCalls = [];
+  assert.throws(
+    () => env.ctx.GmailService.reassignCategoryTwoStep('m_snap_fail', 'th_snap_fail', 'CATEGORY_UPDATES', ['CATEGORY_UPDATES']),
+    (err) => Boolean(err.snapshotFailed)
+  );
+  assert.equal(env.state.threadModifyCalls.length, 0);
+  env.state.threadsGetHandler = null;
+
+  // 2. Step 2 fails AND rollback for msgB fails -> reports rolledBack=false, rollbackVerified=false, failedRollbackIds=['m_prb_b']!
+  env.makeMessage({ id: 'm_prb_a', threadId: 'th_prb', subject: 'A', bodyText: 'A', labelIds: ['INBOX', 'CATEGORY_UPDATES'] });
+  env.makeMessage({ id: 'm_prb_b', threadId: 'th_prb', subject: 'B', bodyText: 'B', labelIds: ['INBOX', 'CATEGORY_PERSONAL'] });
+
+  let tStep = 0;
+  env.state.threadModifyHandler = (body, tid) => {
+    tStep++;
+    if (tStep === 1) {
+      env.state.messages.m_prb_a.labelIds = ['INBOX'];
+      env.state.messages.m_prb_b.labelIds = ['INBOX'];
+      return { id: tid };
+    }
+    throw new Error('503 Step 2 failed');
+  };
+  env.state.messagesModifyHandler = (body, id) => {
+    if (id === 'm_prb_b') throw new Error('503 Rollback failed on msgB');
+    const msg = env.state.messages[id];
+    const set = new Set(msg.labelIds || []);
+    for (const a of (body.addLabelIds || [])) set.add(a);
+    for (const r of (body.removeLabelIds || [])) set.delete(r);
+    msg.labelIds = Array.from(set);
+    return JSON.parse(JSON.stringify(msg));
+  };
+
+  assert.throws(
+    () => env.ctx.GmailService.reassignCategoryTwoStep('m_prb_a', 'th_prb', 'CATEGORY_UPDATES'),
+    (err) => err.step2Failed === true && err.rolledBack === false && err.rollbackVerified === false && err.failedRollbackIds.includes('m_prb_b')
+  );
+  // msgA WAS cleanly restored to CATEGORY_UPDATES even though msgB failed!
+  assert.deepEqual(Array.from(env.state.messages.m_prb_a.labelIds), ['INBOX', 'CATEGORY_UPDATES']);
+  env.state.messagesModifyHandler = null;
+  env.state.threadModifyHandler = null;
+});
+
+test('A24 (#7): retryFailedBatch and resyncSingleMessageCategory NEVER mutate formal queues/state under global or local Dry Run', () => {
+  const env = setupAuditEnv();
+  const skipLabel = env.state.labels.find((l) => l.name === 'AI/Skip');
+  const now = Date.now();
+
+  // 1. retryFailedBatch under global cfg.dryRun=true MUST preserve formal failedIds untouched!
+  env.makeMessage({ id: 'm_rfb_1', subject: 'F1', bodyText: 'B1' });
+  env.ctx.StateManager.setBatchState({
+    status: 'completed',
+    dryRun: false,
+    processed: 1,
+    classified: 0,
+    skipped: 0,
+    errors: 1,
+    failedIds: ['m_rfb_1']
+  });
+  env.ctx.ConfigManager.saveConfig({ dryRun: true });
+  const rfbState = env.ctx.Scheduler.retryFailedBatch();
+  assert.equal(rfbState.status, 'paused');
+  assert.deepEqual(Array.from(rfbState.failedIds), ['m_rfb_1']);
+  assert.equal(rfbState.errors, 1);
+
+  // 2. resyncSingleMessageCategory under dryRun=true MUST NOT delete formal CategoryRetryQueue entries even if message now has AI/Skip!
+  env.makeMessage({
+    id: 'm_resync_dry',
+    threadId: 'th_resync_dry',
+    subject: 'Dry test',
+    bodyText: 'Body',
+    labelIds: ['INBOX', 'CATEGORY_PERSONAL', skipLabel.id]
+  });
+  env.ctx.ConfigManager.saveConfig({ dryRun: false });
+  env.ctx.StateManager.scheduleCategoryRetry('m_resync_dry', 'th_resync_dry', 'CATEGORY_PROMOTIONS', 'prev', now - 20 * 60 * 1000);
+  assert.equal(env.ctx.StateManager.hasPendingCategoryRetry('m_resync_dry'), true);
+
+  // Run dry-run preview -> MUST NOT remove formal retry entry!
+  const dryPreview = env.ctx.Scheduler.resyncSingleMessageCategory('m_resync_dry', { dryRun: true, targetCategory: 'CATEGORY_PROMOTIONS' });
+  assert.equal(dryPreview.dryRun, true);
+  assert.equal(env.ctx.StateManager.hasPendingCategoryRetry('m_resync_dry'), true);
+
+  // Real run (dryRun=false) DOES clean up formal retry entry!
+  const liveRun = env.ctx.Scheduler.resyncSingleMessageCategory('m_resync_dry', { dryRun: false, targetCategory: 'CATEGORY_PROMOTIONS' });
+  assert.equal(liveRun.cancelled, true);
+  assert.equal(env.ctx.StateManager.hasPendingCategoryRetry('m_resync_dry'), false);
+});
+
+test('A25 (#8): History expired truncated compensation persists incomplete state and recovers remaining pages via resumeHistoryCompensation & runScheduledCheck', () => {
+  const env = setupAuditEnv();
+  env.ctx.ConfigManager.saveConfig({ maxCompensationMessages: 5, maxMessagesPerRun: 2 });
+  const docsLabel = env.ctx.ConfigManager.getConfig().labels.find((l) => l.key === 'documents');
+  env.state.urlFetchHandler = () => ({
+    statusCode: 200,
+    body: {
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            label_ids: [docsLabel.gmailLabelId],
+            priority: 'normal',
+            requires_action: false,
+            requires_reply: false,
+            requires_attention: false,
+            uncertain: false,
+            reason: '文档'
+          })
+        }
+      }]
+    }
+  });
+
+  // Create 12 inbox messages; simulate History API 404 expired!
+  for (let i = 1; i <= 12; i++) {
+    env.makeMessage({ id: 'm_comp_' + i, subject: 'Note ' + i, bodyText: 'Content ' + i });
+  }
+  env.state.historyExpired = true;
+  env.state.profileHistoryId = '50000';
+
+  const r1 = env.ctx.Scheduler.runScheduledCheck();
+  assert.equal(r1.compensationTruncated, true);
+  assert.equal(env.ctx.StateManager.getLastHistoryId(), '50000');
+  const compState1 = env.ctx.StateManager.getHistoryCompensationState();
+  assert.ok(compState1 && compState1.active && compState1.nextPageToken);
+  assert.equal(compState1.scannedCount, 5);
+
+  // Explicit recovery call resumes next 5 messages -> still has 2 remaining
+  const res2 = env.ctx.Scheduler.resumeHistoryCompensation();
+  assert.equal(res2.status, 'ok');
+  assert.equal(res2.discovered, 5);
+  assert.equal(res2.hasMore, true);
+
+  // Next scheduled check (history no longer expired) automatically drains final 2 compensation messages and clears compensation state!
+  env.state.historyExpired = false;
+  env.state.historyRecords = [];
+  const r3 = env.ctx.Scheduler.runScheduledCheck();
+  assert.equal(r3.compensationTruncated, false);
+  assert.equal(env.ctx.StateManager.getHistoryCompensationState(), null);
+  // All 12 messages were either processed or safely enqueued in pendingQueue!
+  const pendingIds = env.ctx.StateManager.getPendingQueue().map((i) => i.messageId);
+  const processedMap = env.ctx.StateManager.getProcessedMap();
+  for (let i = 1; i <= 12; i++) {
+    const id = 'm_comp_' + i;
+    assert.ok(pendingIds.includes(id) || Boolean(processedMap[id]), 'Missing compensation message: ' + id);
+  }
+});

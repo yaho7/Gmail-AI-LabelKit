@@ -21,13 +21,20 @@ var StateManager = (function () {
   var CRITICAL_BACKUP_KEYS = {
     ALK_CONFIG_V1: true,
     ALK_STATE_PENDING_QUEUE: true,
-    ALK_STATE_RETRY_QUEUE: true
+    ALK_STATE_RETRY_QUEUE: true,
+    ALK_STATE_FAILED_QUEUE: true,
+    ALK_STATE_CATEGORY_RETRY_QUEUE: true,
+    ALK_STATE_CATEGORY_FAILED_QUEUE: true,
+    ALK_STATE_PENDING_DECISIONS: true,
+    ALK_STATE_BATCH_STATE: true,
+    ALK_STATE_HISTORY_COMP_STATE: true
   };
   var _inProcessLockDepth = 0;
 
   var KEYS = {
     LAST_HISTORY_ID: 'ALK_STATE_LAST_HISTORY_ID',
     HISTORY_RESUME: 'ALK_STATE_HISTORY_RESUME',
+    HISTORY_COMP_STATE: 'ALK_STATE_HISTORY_COMP_STATE',
     INITIALIZED: 'ALK_STATE_INITIALIZED',
     INITIALIZED_AT: 'ALK_STATE_INITIALIZED_AT',
     LAST_RUN: 'ALK_STATE_LAST_RUN',
@@ -277,25 +284,38 @@ var StateManager = (function () {
     // Final post-eviction capacity check: skip non-critical writes (logs/cache) if still near 500KB hard cap
     var remainingEst = estimateTotalStorageBytes() + incomingBytes;
     if (remainingEst > STORAGE_HARD_LIMIT_BYTES && !CRITICAL_BACKUP_KEYS[baseKey]) {
-      getProps().setProperty(KEYS.STORAGE_ERROR, JSON.stringify({
-        key: baseKey,
-        reason: 'storage_hard_limit_reached',
-        estimatedBytes: remainingEst,
-        at: new Date().toISOString()
-      }));
+      try {
+        getProps().setProperty(KEYS.STORAGE_ERROR, JSON.stringify({
+          key: baseKey,
+          reason: 'storage_hard_limit_reached',
+          estimatedBytes: remainingEst,
+          at: new Date().toISOString()
+        }));
+      } catch (e) { /* ignore secondary error */ }
       return false;
     }
-    writeChunkedJsonRaw(baseKey, data, true);
-    return true;
+    try {
+      writeChunkedJsonRaw(baseKey, data, true);
+      return true;
+    } catch (writeErr) {
+      try {
+        getProps().setProperty(KEYS.STORAGE_ERROR, JSON.stringify({
+          key: baseKey,
+          reason: 'write_failed: ' + String(writeErr && writeErr.message ? writeErr.message : writeErr).slice(0, 160),
+          at: new Date().toISOString()
+        }));
+      } catch (e2) { /* ignore secondary error */ }
+      return false;
+    }
   }
 
   /**
-   * Verifies that critical state stores (config, pendingQueue, retryQueue) are readable
-   * or cleanly recovered from backup. If any critical store is corrupted WITHOUT backup,
-   * formal automation MUST halt instead of running with empty defaults!
+   * Verifies that ALL critical state stores (config, formal queues, decision cache, batch progress,
+   * and history compensation state) are readable or cleanly recovered from backup.
+   * If any critical store is corrupted WITHOUT valid backup, formal automation MUST halt!
    */
   function checkCriticalStorageHealth() {
-    var criticalList = ['ALK_CONFIG_V1', KEYS.PENDING_QUEUE, KEYS.RETRY_QUEUE];
+    var criticalList = Object.keys(CRITICAL_BACKUP_KEYS);
     var corruptedKeys = [];
     for (var i = 0; i < criticalList.length; i++) {
       var res = readChunkedJsonWithStatus(criticalList[i], null);
@@ -549,7 +569,7 @@ var StateManager = (function () {
 
   function setPendingQueue(list) {
     var safe = Array.isArray(list) ? list : [];
-    writeChunkedJson(KEYS.PENDING_QUEUE, safe);
+    return writeChunkedJson(KEYS.PENDING_QUEUE, safe);
   }
 
   /**
@@ -596,8 +616,19 @@ var StateManager = (function () {
       persistedIds.push(mid);
     }
 
+    var writeOk = true;
     if (addedCount > 0 || notBeforeMs > 0) {
-      setPendingQueue(queue);
+      writeOk = setPendingQueue(queue);
+    }
+    if (!writeOk) {
+      return {
+        allPersisted: false,
+        addedCount: 0,
+        overflowCount: ids.length,
+        persistedIds: [],
+        writeFailed: true,
+        size: queue.length - addedCount
+      };
     }
 
     return {
@@ -605,6 +636,7 @@ var StateManager = (function () {
       addedCount: addedCount,
       overflowCount: overflowCount,
       persistedIds: persistedIds,
+      writeFailed: false,
       size: queue.length
     };
   }
@@ -642,12 +674,13 @@ var StateManager = (function () {
 
   function setRetryQueue(list) {
     var safe = Array.isArray(list) ? list : [];
-    writeChunkedJson(KEYS.RETRY_QUEUE, safe);
+    return writeChunkedJson(KEYS.RETRY_QUEUE, safe);
   }
 
   function scheduleRetry(messageId, errorMessage, nowMs, options) {
     var ts = nowMs || Date.now();
     var maxItems = (options && options.maxItems) || MAX_RETRY_ITEMS;
+    var maxFailedItems = (options && options.maxFailedItems) || MAX_FAILED_ITEMS;
     var customDelayMs = (options && options.delayMs) || 0;
     var queue = getRetryQueue();
     var maxAttempts = 3;
@@ -658,22 +691,51 @@ var StateManager = (function () {
         var nextAttempts = (queue[i].attempts || 1) + 1;
         if (nextAttempts > maxAttempts) {
           var exhaustedItem = queue[i];
+          // Two-phase safe handoff: MUST persist into FAILED_QUEUE FIRST before removing from RETRY_QUEUE!
+          var failRes = addFailedTask(
+            messageId,
+            errorMessage || exhaustedItem.lastError || 'max_retries_exhausted',
+            nextAttempts - 1,
+            ts,
+            { maxItems: maxFailedItems }
+          );
+          if (!failRes || !failRes.added) {
+            // Target failed queue is full or storage write failed -> KEEP in retryQueue with backoff!
+            queue[i].attempts = maxAttempts;
+            queue[i].nextRetryMs = ts + 60 * 60 * 1000;
+            queue[i].lastError = String(errorMessage || exhaustedItem.lastError || 'failed_queue_full').slice(0, 200);
+            var keptOk = setRetryQueue(queue);
+            return {
+              scheduled: false,
+              exhausted: false,
+              movedToFailed: false,
+              queueFull: Boolean(failRes && failRes.queueFull),
+              writeFailed: Boolean((failRes && failRes.writeFailed) || !keptOk),
+              attempts: maxAttempts
+            };
+          }
           queue.splice(i, 1);
-          setRetryQueue(queue);
-          addFailedTask(messageId, errorMessage || exhaustedItem.lastError || 'max_retries_exhausted', nextAttempts - 1, ts);
-          return { scheduled: false, exhausted: true, queueFull: false, attempts: nextAttempts - 1 };
+          var rmOk = setRetryQueue(queue);
+          return {
+            scheduled: false,
+            exhausted: true,
+            movedToFailed: true,
+            queueFull: false,
+            writeFailed: !rmOk,
+            attempts: nextAttempts - 1
+          };
         }
         queue[i].attempts = nextAttempts;
         queue[i].nextRetryMs = ts + (customDelayMs || backoffMs[Math.min(nextAttempts - 1, backoffMs.length - 1)]);
         queue[i].lastError = String(errorMessage || '').slice(0, 200);
-        setRetryQueue(queue);
-        return { scheduled: true, exhausted: false, queueFull: false, attempts: nextAttempts };
+        var updOk = setRetryQueue(queue);
+        return { scheduled: updOk, exhausted: false, queueFull: false, writeFailed: !updOk, attempts: nextAttempts };
       }
     }
 
     if (queue.length >= maxItems) {
       // Do NOT silently drop older retry items; signal backpressure so caller keeps it in pendingQueue
-      return { scheduled: false, exhausted: false, queueFull: true, attempts: 0 };
+      return { scheduled: false, exhausted: false, queueFull: true, writeFailed: false, attempts: 0 };
     }
 
     queue.push({
@@ -682,8 +744,8 @@ var StateManager = (function () {
       nextRetryMs: ts + (customDelayMs || backoffMs[0]),
       lastError: String(errorMessage || '').slice(0, 200)
     });
-    setRetryQueue(queue);
-    return { scheduled: true, exhausted: false, queueFull: false, attempts: 1 };
+    var pushOk = setRetryQueue(queue);
+    return { scheduled: pushOk, exhausted: false, queueFull: false, writeFailed: !pushOk, attempts: pushOk ? 1 : 0 };
   }
 
   function removeRetry(messageId) {
@@ -751,7 +813,8 @@ var StateManager = (function () {
     if (Array.isArray(merged.failedIds) && merged.failedIds.length > 200) {
       merged.failedIds = merged.failedIds.slice(0, 200);
     }
-    writeChunkedJson(KEYS.BATCH_STATE, merged);
+    var persisted = writeChunkedJson(KEYS.BATCH_STATE, merged);
+    merged._persisted = persisted;
     return merged;
   }
 
@@ -831,7 +894,7 @@ var StateManager = (function () {
 
   function setCategoryRetryQueue(queue) {
     var list = Array.isArray(queue) ? queue : [];
-    writeChunkedJson(KEYS.CATEGORY_RETRY_QUEUE, list);
+    return writeChunkedJson(KEYS.CATEGORY_RETRY_QUEUE, list);
   }
 
   function getCategoryFailedQueue() {
@@ -839,8 +902,9 @@ var StateManager = (function () {
     return Array.isArray(q) ? q : [];
   }
 
-  function addCategoryFailedTask(entry) {
-    if (!entry || !entry.messageId) return { added: false, queueFull: false };
+  function addCategoryFailedTask(entry, options) {
+    if (!entry || !entry.messageId) return { added: false, queueFull: false, writeFailed: false };
+    var maxItems = (options && options.maxItems) || MAX_CATEGORY_RETRY_ITEMS;
     var list = getCategoryFailedQueue();
     var existingIdx = -1;
     for (var i = 0; i < list.length; i++) {
@@ -861,28 +925,30 @@ var StateManager = (function () {
     if (existingIdx >= 0) {
       list[existingIdx] = rec;
     } else {
-      if (list.length >= MAX_CATEGORY_RETRY_ITEMS) {
-        return { added: false, queueFull: true };
+      if (list.length >= maxItems) {
+        return { added: false, queueFull: true, writeFailed: false };
       }
       list.push(rec);
     }
-    writeChunkedJson(KEYS.CATEGORY_FAILED_QUEUE, list);
-    return { added: true, queueFull: false };
+    var ok = writeChunkedJson(KEYS.CATEGORY_FAILED_QUEUE, list);
+    return { added: ok, queueFull: false, writeFailed: !ok };
   }
 
   function removeCategoryFailedTask(messageId) {
-    if (!messageId) return;
+    if (!messageId) return true;
     var list = getCategoryFailedQueue();
     var next = list.filter(function (item) { return item && item.messageId !== String(messageId); });
     if (next.length !== list.length) {
-      writeChunkedJson(KEYS.CATEGORY_FAILED_QUEUE, next);
+      return writeChunkedJson(KEYS.CATEGORY_FAILED_QUEUE, next);
     }
+    return true;
   }
 
   function scheduleCategoryRetry(messageId, threadId, targetCategory, errorMsg, nowMs, options) {
-    if (!messageId || !targetCategory) return { scheduled: false, exhausted: false, queueFull: false };
+    if (!messageId || !targetCategory) return { scheduled: false, exhausted: false, movedToFailed: false, queueFull: false, writeFailed: false };
     var ts = nowMs || Date.now();
     var maxItems = (options && options.maxItems) || MAX_CATEGORY_RETRY_ITEMS;
+    var maxFailedItems = (options && options.maxFailedItems) || MAX_CATEGORY_RETRY_ITEMS;
     var queue = getCategoryRetryQueue();
     var existingIdx = -1;
     for (var i = 0; i < queue.length; i++) {
@@ -893,19 +959,40 @@ var StateManager = (function () {
     }
     var attempts = existingIdx >= 0 ? (queue[existingIdx].attempts || 0) + 1 : 1;
     if (attempts > 3) {
-      if (existingIdx >= 0) {
-        queue.splice(existingIdx, 1);
-        setCategoryRetryQueue(queue);
-      }
-      addCategoryFailedTask({
+      // Two-phase safe handoff: MUST persist into CATEGORY_FAILED_QUEUE FIRST before removing from CATEGORY_RETRY_QUEUE!
+      var catFailRes = addCategoryFailedTask({
         messageId: String(messageId),
         threadId: String(threadId || ''),
         targetCategory: String(targetCategory),
         attempts: attempts - 1,
         lastError: String(errorMsg || 'max_category_retries_exhausted'),
         failedAtMs: ts
-      });
-      return { scheduled: false, exhausted: true, queueFull: false, status: 'failed', attempts: attempts - 1 };
+      }, { maxItems: maxFailedItems });
+
+      if (!catFailRes || !catFailRes.added) {
+        if (existingIdx >= 0) {
+          queue[existingIdx].attempts = 3;
+          queue[existingIdx].nextRetryMs = ts + 180 * 60 * 1000;
+          queue[existingIdx].lastError = String(errorMsg || 'category_failed_queue_full').slice(0, 160);
+          queue[existingIdx].updatedAtMs = ts;
+          setCategoryRetryQueue(queue);
+        }
+        return {
+          scheduled: false,
+          exhausted: false,
+          movedToFailed: false,
+          queueFull: Boolean(catFailRes && catFailRes.queueFull),
+          writeFailed: Boolean(catFailRes && catFailRes.writeFailed),
+          status: (catFailRes && catFailRes.writeFailed) ? 'write_failed' : 'failed_queue_full',
+          attempts: 3
+        };
+      }
+
+      if (existingIdx >= 0) {
+        queue.splice(existingIdx, 1);
+        setCategoryRetryQueue(queue);
+      }
+      return { scheduled: false, exhausted: true, movedToFailed: true, queueFull: false, writeFailed: false, status: 'failed', attempts: attempts - 1 };
     }
     var backoffMinutes = attempts === 1 ? 15 : (attempts === 2 ? 60 : 180);
     var entry = {
@@ -923,13 +1010,80 @@ var StateManager = (function () {
     } else {
       // Backpressure protection: NEVER silently shift()/drop existing tasks when queue is full!
       if (queue.length >= maxItems) {
-        return { scheduled: false, exhausted: false, queueFull: true, status: 'queue_full', attempts: 0 };
+        return { scheduled: false, exhausted: false, movedToFailed: false, queueFull: true, writeFailed: false, status: 'queue_full', attempts: 0 };
       }
       queue.push(entry);
     }
-    setCategoryRetryQueue(queue);
+    var savedOk = setCategoryRetryQueue(queue);
+    if (!savedOk) {
+      return { scheduled: false, exhausted: false, movedToFailed: false, queueFull: false, writeFailed: true, status: 'write_failed', attempts: 0 };
+    }
     removeCategoryFailedTask(messageId);
-    return { scheduled: true, exhausted: false, queueFull: false, status: 'retry_waiting', attempts: attempts, nextRetryMs: entry.nextRetryMs };
+    return { scheduled: true, exhausted: false, movedToFailed: false, queueFull: false, writeFailed: false, status: 'retry_waiting', attempts: attempts, nextRetryMs: entry.nextRetryMs };
+  }
+
+  function requeueCategoryFailedTasks(nowMs, options) {
+    var ts = nowMs || Date.now();
+    var opts = options || {};
+    var maxItems = opts.maxItems || MAX_CATEGORY_RETRY_ITEMS;
+    var failedList = getCategoryFailedQueue();
+    if (failedList.length === 0) return { requeued: 0, remaining: 0, queueFull: false, writeFailed: false };
+
+    var retryQueue = getCategoryRetryQueue();
+    var existingMap = {};
+    for (var i = 0; i < retryQueue.length; i++) {
+      if (retryQueue[i] && retryQueue[i].messageId) {
+        existingMap[retryQueue[i].messageId] = i;
+      }
+    }
+
+    var requeuedIds = {};
+    var requeuedCount = 0;
+    var queueFull = false;
+
+    for (var j = 0; j < failedList.length; j++) {
+      var item = failedList[j];
+      if (!item || !item.messageId || !item.targetCategory) continue;
+      if (Object.prototype.hasOwnProperty.call(existingMap, item.messageId)) {
+        retryQueue[existingMap[item.messageId]].nextRetryMs = ts;
+        retryQueue[existingMap[item.messageId]].attempts = 1;
+        requeuedIds[item.messageId] = true;
+        requeuedCount++;
+        continue;
+      }
+      if (retryQueue.length >= maxItems) {
+        queueFull = true;
+        continue;
+      }
+      existingMap[item.messageId] = retryQueue.length;
+      retryQueue.push({
+        messageId: item.messageId,
+        threadId: item.threadId || '',
+        targetCategory: item.targetCategory,
+        status: 'retry_waiting',
+        attempts: 1,
+        nextRetryMs: ts,
+        lastError: item.lastError || '',
+        updatedAtMs: ts
+      });
+      requeuedIds[item.messageId] = true;
+      requeuedCount++;
+    }
+
+    if (requeuedCount > 0) {
+      var savedRetryOk = setCategoryRetryQueue(retryQueue);
+      if (!savedRetryOk) {
+        return { requeued: 0, remaining: failedList.length, queueFull: queueFull, writeFailed: true };
+      }
+      var kept = failedList.filter(function (f) { return !requeuedIds[f.messageId]; });
+      if (kept.length === 0) {
+        deleteChunkedJson(KEYS.CATEGORY_FAILED_QUEUE);
+      } else {
+        writeChunkedJson(KEYS.CATEGORY_FAILED_QUEUE, kept);
+      }
+      return { requeued: failedList.length - kept.length, remaining: kept.length, queueFull: queueFull, writeFailed: false };
+    }
+    return { requeued: 0, remaining: failedList.length, queueFull: queueFull, writeFailed: false };
   }
 
   function removeCategoryRetry(messageId) {
@@ -975,7 +1129,8 @@ var StateManager = (function () {
       return null;
     }
     var copy = Object.assign({}, state, { updatedAtMs: Date.now() });
-    writeChunkedJson(KEYS.CATEGORY_SYNC_STATE, copy);
+    var persisted = writeChunkedJson(KEYS.CATEGORY_SYNC_STATE, copy);
+    copy._persisted = persisted;
     return copy;
   }
 
@@ -990,9 +1145,10 @@ var StateManager = (function () {
     return Array.isArray(list) ? list : [];
   }
 
-  function addFailedTask(messageId, errorMessage, attempts, nowMs) {
-    if (!messageId) return { added: false, queueFull: false };
+  function addFailedTask(messageId, errorMessage, attempts, nowMs, options) {
+    if (!messageId) return { added: false, queueFull: false, writeFailed: false };
     var ts = nowMs || Date.now();
+    var maxItems = (options && options.maxItems) || MAX_FAILED_ITEMS;
     var list = getFailedQueue();
     var existingIdx = -1;
     for (var i = 0; i < list.length; i++) {
@@ -1010,29 +1166,33 @@ var StateManager = (function () {
     if (existingIdx >= 0) {
       list[existingIdx] = rec;
     } else {
-      if (list.length >= MAX_FAILED_ITEMS) {
-        return { added: false, queueFull: true };
+      if (list.length >= maxItems) {
+        return { added: false, queueFull: true, writeFailed: false };
       }
       list.push(rec);
     }
-    writeChunkedJson(KEYS.FAILED_QUEUE, list);
-    return { added: true, queueFull: false };
+    var ok = writeChunkedJson(KEYS.FAILED_QUEUE, list);
+    return { added: ok, queueFull: false, writeFailed: !ok };
   }
 
   function removeFailedTask(messageId) {
-    if (!messageId) return;
+    if (!messageId) return true;
     var list = getFailedQueue();
     var next = list.filter(function (item) { return item && item.messageId !== String(messageId); });
     if (next.length !== list.length) {
-      writeChunkedJson(KEYS.FAILED_QUEUE, next);
+      return writeChunkedJson(KEYS.FAILED_QUEUE, next);
     }
+    return true;
   }
 
   function requeueFailedTasks(nowMs, options) {
     var list = getFailedQueue();
-    if (list.length === 0) return { requeued: 0, remaining: 0 };
+    if (list.length === 0) return { requeued: 0, remaining: 0, writeFailed: false };
     var ids = list.map(function (item) { return item.messageId; }).filter(Boolean);
     var res = enqueuePendingMessages(ids, nowMs || Date.now(), options);
+    if (res.writeFailed) {
+      return { requeued: 0, remaining: list.length, writeFailed: true };
+    }
     var persistedSet = {};
     var pIds = Array.isArray(res.persistedIds) ? res.persistedIds : [];
     for (var i = 0; i < pIds.length; i++) {
@@ -1044,7 +1204,39 @@ var StateManager = (function () {
     } else {
       writeChunkedJson(KEYS.FAILED_QUEUE, kept);
     }
-    return { requeued: list.length - kept.length, remaining: kept.length };
+    return { requeued: list.length - kept.length, remaining: kept.length, writeFailed: false };
+  }
+
+  function getFailedTasksSummary() {
+    var failedTasks = getFailedQueue();
+    var categoryFailedTasks = getCategoryFailedQueue();
+    return {
+      failedTasks: failedTasks,
+      categoryFailedTasks: categoryFailedTasks,
+      failedCount: failedTasks.length,
+      categoryFailedCount: categoryFailedTasks.length,
+      totalFailed: failedTasks.length + categoryFailedTasks.length
+    };
+  }
+
+  // --- History Expired Compensation Incomplete State ---
+
+  function getHistoryCompensationState() {
+    var state = readChunkedJson(KEYS.HISTORY_COMP_STATE, null);
+    return (state && typeof state === 'object' && state.active) ? state : null;
+  }
+
+  function setHistoryCompensationState(state) {
+    if (!state || typeof state !== 'object' || !state.nextPageToken) {
+      deleteChunkedJson(KEYS.HISTORY_COMP_STATE);
+      return true;
+    }
+    var copy = Object.assign({}, state, { active: true, updatedAtMs: Date.now() });
+    return writeChunkedJson(KEYS.HISTORY_COMP_STATE, copy);
+  }
+
+  function clearHistoryCompensationState() {
+    deleteChunkedJson(KEYS.HISTORY_COMP_STATE);
   }
 
   // --- Persisted AI Classification Decision Cache (0-Token recovery if Gmail write/refetch fails) ---
@@ -1105,7 +1297,7 @@ var StateManager = (function () {
         delete map[remainingKeys[j]];
       }
     }
-    writeChunkedJson(KEYS.PENDING_DECISIONS, map);
+    return writeChunkedJson(KEYS.PENDING_DECISIONS, map);
   }
 
   function getPendingDecision(messageId, nowMs) {
@@ -1254,6 +1446,7 @@ var StateManager = (function () {
     getCategoryFailedQueue: getCategoryFailedQueue,
     addCategoryFailedTask: addCategoryFailedTask,
     removeCategoryFailedTask: removeCategoryFailedTask,
+    requeueCategoryFailedTasks: requeueCategoryFailedTasks,
     scheduleCategoryRetry: scheduleCategoryRetry,
     removeCategoryRetry: removeCategoryRetry,
     getDueCategoryRetries: getDueCategoryRetries,
@@ -1265,6 +1458,10 @@ var StateManager = (function () {
     addFailedTask: addFailedTask,
     removeFailedTask: removeFailedTask,
     requeueFailedTasks: requeueFailedTasks,
+    getFailedTasksSummary: getFailedTasksSummary,
+    getHistoryCompensationState: getHistoryCompensationState,
+    setHistoryCompensationState: setHistoryCompensationState,
+    clearHistoryCompensationState: clearHistoryCompensationState,
     savePendingDecision: savePendingDecision,
     getPendingDecision: getPendingDecision,
     removePendingDecision: removePendingDecision,

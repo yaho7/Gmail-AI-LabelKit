@@ -189,7 +189,19 @@ var Scheduler = (function () {
       }
 
       // 1. Pre-AI eligibility gate (Native Filter First + 60s buffer + dedup)
+      var preCachedDecision = (!opts.isManual && !effectiveDryRun) ? StateManager.getPendingDecision(messageId, nowMs) : null;
       var eligibility = RuleEngine.evaluatePreAiEligibility(gmailMsg, cfg, labelContext, nowMs, opts);
+      // Allow resuming our OWN partially-completed pending decision (e.g., label applied earlier, category retry failed to persist)
+      if (!eligibility.eligible && eligibility.reason === 'skipped_existing_user_label' &&
+          preCachedDecision && preCachedDecision.classification && Array.isArray(preCachedDecision.classification.label_ids)) {
+        var existingUserIds = eligibility.existingUserContentLabelIds || [];
+        var allOwnedByDecision = existingUserIds.length > 0 && existingUserIds.every(function (id) {
+          return preCachedDecision.classification.label_ids.indexOf(id) !== -1;
+        });
+        if (allOwnedByDecision) {
+          eligibility = Object.assign({}, eligibility, { eligible: true, reason: 'resuming_pending_decision' });
+        }
+      }
       if (!eligibility.eligible) {
         if (eligibility.defer) {
           if (!effectiveDryRun) {
@@ -292,12 +304,10 @@ var Scheduler = (function () {
         if (!effectiveDryRun && !opts.isManual && !opts.isBatch) {
           if (aiOutcome.retryable) {
             retryInfo = StateManager.scheduleRetry(messageId, errText, nowMs);
-            if (retryInfo.scheduled) {
-              StateManager.removePendingMessage(messageId);
-            } else if (retryInfo.exhausted) {
+            if (retryInfo.scheduled || retryInfo.movedToFailed) {
               StateManager.removePendingMessage(messageId);
             }
-            // If retryInfo.queueFull -> keep in pendingQueue (backpressure, never silently drop!)
+            // If retryInfo.queueFull or writeFailed -> keep in pendingQueue (backpressure, never silently drop!)
           } else if (isBlockingConfigErr) {
             // Keep in pendingQueue so recovery happens automatically once user fixes config/key/consent!
             StateManager.enqueuePendingMessage(messageId, nowMs);
@@ -346,7 +356,7 @@ var Scheduler = (function () {
           StateManager.savePendingDecision(messageId, aiOutcome, nowMs);
           if (!opts.isManual && !opts.isBatch) {
             var rfRetry = StateManager.scheduleRetry(messageId, 'refetch_error: ' + reFetchMsg, nowMs);
-            if (rfRetry.scheduled || rfRetry.exhausted) {
+            if (rfRetry.scheduled || rfRetry.movedToFailed) {
               StateManager.removePendingMessage(messageId);
             }
           }
@@ -412,6 +422,8 @@ var Scheduler = (function () {
       var categoryVerifyStatus = '';
       var actualGmailCategories = [];
       var categoryDeferReason = '';
+      var needsCategoryRetry = false;
+      var catRetryResult = null;
 
       // Thread-level sibling safety check BEFORE any category mutation (FAIL CLOSED!):
       // If thread metadata cannot be read (503/429/network), NEVER proceed blindly with Threads.modify!
@@ -429,7 +441,8 @@ var Scheduler = (function () {
           categoryVerifyStatus = 'read_error';
           categoryDeferReason = threadMeta.error || 'thread_metadata_read_failed';
           if (!effectiveDryRun) {
-            StateManager.scheduleCategoryRetry(
+            needsCategoryRetry = true;
+            catRetryResult = StateManager.scheduleCategoryRetry(
               messageId,
               liveMsg.threadId,
               intendedGmailCategory,
@@ -473,8 +486,13 @@ var Scheduler = (function () {
         StateManager.savePendingDecision(messageId, aiOutcome, nowMs);
       }
 
+      // If Fail-Closed thread check ALREADY failed to persist into CategoryRetryQueue, abort BEFORE mutating Gmail!
+      var preWriteCatPersistFailed = Boolean(
+        !effectiveDryRun && needsCategoryRetry && (!catRetryResult || (!catRetryResult.scheduled && !catRetryResult.movedToFailed))
+      );
+
       var shouldRunCategoryWrite = Boolean(intendedGmailCategory && !categoryDeferReason);
-      if (!effectiveDryRun && (resolution.addLabelIds.length > 0 || resolution.removeLabelIds.length > 0 || (shouldRunCategoryWrite && resolution.needsTwoStepCategoryReset))) {
+      if (!effectiveDryRun && !preWriteCatPersistFailed && (resolution.addLabelIds.length > 0 || resolution.removeLabelIds.length > 0 || (shouldRunCategoryWrite && resolution.needsTwoStepCategoryReset))) {
         if (resolution.addLabelIds.length > 0 || resolution.removeLabelIds.length > 0) {
           try {
             modifyResult = GmailService.modifyMessage(messageId, resolution.addLabelIds, resolution.removeLabelIds);
@@ -482,7 +500,7 @@ var Scheduler = (function () {
             var msgModErrStr = String(msgModErr && msgModErr.message ? msgModErr.message : msgModErr);
             if (!opts.isManual && !opts.isBatch) {
               var modRetry = StateManager.scheduleRetry(messageId, 'gmail_modify_failed: ' + msgModErrStr, nowMs);
-              if (modRetry.scheduled || modRetry.exhausted) {
+              if (modRetry.scheduled || modRetry.movedToFailed) {
                 StateManager.removePendingMessage(messageId);
               }
             }
@@ -569,7 +587,8 @@ var Scheduler = (function () {
             // Unverified read failure MUST NOT report appliedGmailCategory as succeeded
             resolution.appliedGmailCategory = '';
             resolution.gmailCategoryNote = 'verify_read_error';
-            StateManager.scheduleCategoryRetry(
+            needsCategoryRetry = true;
+            catRetryResult = StateManager.scheduleCategoryRetry(
               messageId,
               liveMsg && liveMsg.threadId ? liveMsg.threadId : '',
               intendedGmailCategory,
@@ -587,7 +606,8 @@ var Scheduler = (function () {
             var actualStr = (actualGmailCategories.length > 0)
               ? actualGmailCategories.join(',')
               : 'none';
-            StateManager.scheduleCategoryRetry(
+            needsCategoryRetry = true;
+            catRetryResult = StateManager.scheduleCategoryRetry(
               messageId,
               liveMsg && liveMsg.threadId ? liveMsg.threadId : '',
               intendedGmailCategory,
@@ -608,7 +628,36 @@ var Scheduler = (function () {
         }
       }
 
-      // Mark processed on real (non-dry-run) runs to prevent duplicate processing across all entrypoints
+      // CRITICAL PERSISTENCE CHECK (#1): If a category retry was needed but failed to persist
+      // (retry queue full, failed queue full, or storage write failed), FORBID marking processed
+      // or removing the original task / AI decision!
+      if (!effectiveDryRun && needsCategoryRetry && (!catRetryResult || (!catRetryResult.scheduled && !catRetryResult.movedToFailed))) {
+        var catPersistReason = (catRetryResult && catRetryResult.writeFailed)
+          ? 'category_retry_write_failed'
+          : 'category_retry_queue_full';
+        AppLogger.error('category_retry_persist_failed', {
+          messageId: messageId,
+          outcome: 'preserved_original_task',
+          targetGmailCategory: intendedGmailCategory,
+          categoryVerifyStatus: categoryVerifyStatus,
+          error: catPersistReason
+        });
+        return {
+          status: 'error',
+          messageId: messageId,
+          dryRun: false,
+          errorCode: 'category_retry_persist_failed',
+          error: catPersistReason,
+          retryable: true,
+          targetGmailCategory: intendedGmailCategory,
+          appliedGmailCategory: '',
+          actualGmailCategories: actualGmailCategories,
+          categoryVerifyStatus: categoryVerifyStatus,
+          modified: modifyResult.modified
+        };
+      }
+
+      // Mark processed on real (non-dry-run) runs ONLY when all state transitions persisted cleanly
       if (!effectiveDryRun) {
         StateManager.markMessageProcessed(messageId, nowMs);
         StateManager.removePendingMessage(messageId);
@@ -798,6 +847,7 @@ var Scheduler = (function () {
         }
         var compCap = cfg.maxCompensationMessages || 30;
         var compPageToken = '';
+        var compRemainingToken = '';
         while (discoveredIds.length < compCap) {
           var comp = GmailService.listMessages('in:inbox newer_than:2d', Math.min(compCap - discoveredIds.length, 50), compPageToken || undefined);
           var compMsgs = (comp && Array.isArray(comp.messages)) ? comp.messages : [];
@@ -807,6 +857,7 @@ var Scheduler = (function () {
           if (comp && comp.nextPageToken) {
             if (discoveredIds.length >= compCap) {
               compensationTruncated = true;
+              compRemainingToken = String(comp.nextPageToken);
               break;
             }
             compPageToken = comp.nextPageToken;
@@ -819,15 +870,26 @@ var Scheduler = (function () {
           var compPersist = StateManager.enqueuePendingMessages(discoveredIds, nowMs, {
             maxItems: opts.maxPendingItems
           });
-          if (compPersist.allPersisted) {
+          if (compPersist.allPersisted && !compPersist.writeFailed) {
             if (recoveryStartHistoryId) {
               StateManager.setLastHistoryId(recoveryStartHistoryId);
+            }
+            if (compensationTruncated && compRemainingToken) {
+              StateManager.setHistoryCompensationState({
+                query: 'in:inbox newer_than:2d',
+                nextPageToken: compRemainingToken,
+                scannedCount: discoveredIds.length,
+                recoveryStartHistoryId: recoveryStartHistoryId,
+                startedAtMs: nowMs
+              });
+            } else {
+              StateManager.clearHistoryCompensationState();
             }
           } else {
             historyBackpressure = true;
             AppLogger.warn('queue_backpressure', {
               outcome: 'cursor_held_compensation',
-              skipReason: 'overflow=' + compPersist.overflowCount
+              skipReason: 'overflow=' + compPersist.overflowCount + (compPersist.writeFailed ? ',write_failed=true' : '')
             });
           }
         }
@@ -843,12 +905,12 @@ var Scheduler = (function () {
             maxItems: opts.maxPendingItems
           });
 
-          if (!persistRes.allPersisted) {
-            // Queue full -> DO NOT commit historyId and DO NOT advance pageToken!
+          if (!persistRes.allPersisted || persistRes.writeFailed) {
+            // Queue full or storage write failed -> DO NOT commit historyId and DO NOT advance pageToken!
             historyBackpressure = true;
             AppLogger.warn('queue_backpressure', {
               outcome: 'cursor_held',
-              skipReason: 'overflow=' + persistRes.overflowCount + ',queueSize=' + persistRes.size
+              skipReason: 'overflow=' + persistRes.overflowCount + ',queueSize=' + persistRes.size + (persistRes.writeFailed ? ',write_failed=true' : '')
             });
           } else if (!hist.complete) {
             // Pagination incomplete -> DO NOT commit historyId! Save nextPageToken to resume next run.
@@ -866,6 +928,18 @@ var Scheduler = (function () {
             StateManager.clearHistoryResumeState();
             if (hist.historyId) {
               StateManager.setLastHistoryId(hist.historyId);
+            }
+          }
+
+          // If an earlier History-expired compensation scan had remaining pages, continue one bounded recovery batch!
+          if (!historyBackpressure && StateManager.getHistoryCompensationState()) {
+            var compResume = resumeHistoryCompensation({
+              _lockHeld: true,
+              nowMs: nowMs,
+              maxPendingItems: opts.maxPendingItems
+            });
+            if (compResume && compResume.hasMore) {
+              compensationTruncated = true;
             }
           }
         }
@@ -1339,6 +1413,14 @@ var Scheduler = (function () {
       var started = Date.now();
       var timeBudgetMs = opts.maxDurationMs || INTERACTIVE_MAX_DURATION_MS;
       var cfg = ConfigManager.getConfig();
+
+      // Protect formal batch failedIds/counts if global dryRun or dryRun option is active (#7)!
+      if (!state.dryRun && (cfg.dryRun === true || opts.dryRun === true)) {
+        state.status = 'paused';
+        state.lastMessage = '已暂停：全局试运行已开启，为保护正式失败重试队列已暂停 / Paused: global dry-run active';
+        return StateManager.setBatchState(state);
+      }
+
       var labelContext = LabelManager.buildLabelContext(cfg);
       var remainingFailed = [];
       var recovered = 0;
@@ -1349,7 +1431,7 @@ var Scheduler = (function () {
           break;
         }
         var mid = state.failedIds[i];
-        var effectiveRetryDryRun = Boolean(cfg.dryRun) || Boolean(state.dryRun);
+        var effectiveRetryDryRun = Boolean(cfg.dryRun) || Boolean(state.dryRun) || Boolean(opts.dryRun);
         var res = processSingleMessage(mid, {
           _lockHeld: true,
           isBatch: true,
@@ -1581,10 +1663,44 @@ var Scheduler = (function () {
               continue;
             }
             var alreadyTaggedOnly = liveIds.indexOf(targetCat) !== -1 && !hasPrimary;
+            // Verify live thread state before skipping on reset marker (#5):
+            // Never skip blindly if a new message joined the thread or any INBOX sibling lacks exclusive targetCat!
             if (alreadyTaggedOnly && StateManager.isCategoryResetDone(mid, targetCat)) {
-              alreadyVerifiedCount++;
-              if (!sampleVerifiedCategory) sampleVerifiedCategory = targetCat;
-              continue;
+              var skipVerified = false;
+              if (liveMsg.threadId) {
+                var preSkipThreadMeta = GmailService.getThreadMessagesMetadata(liveMsg.threadId);
+                if (!preSkipThreadMeta.ok) {
+                  // Fail Closed: cannot verify thread hasn't changed!
+                  if (!effectiveDryRun) {
+                    StateManager.scheduleCategoryRetry(mid, liveMsg.threadId, targetCat, 'thread_meta_read_error: ' + (preSkipThreadMeta.error || 'read_error'));
+                  }
+                  fetchErrors++;
+                  skipped++;
+                  continue;
+                }
+                var threadCountMatches = StateManager.isCategoryResetDone(mid, targetCat, preSkipThreadMeta.messages.length);
+                var allInboxExclusive = true;
+                for (var pm = 0; pm < preSkipThreadMeta.messages.length; pm++) {
+                  var pmIds = Array.isArray(preSkipThreadMeta.messages[pm] && preSkipThreadMeta.messages[pm].labelIds)
+                    ? preSkipThreadMeta.messages[pm].labelIds
+                    : [];
+                  if (pmIds.indexOf('INBOX') === -1) continue;
+                  var pmCats = pmIds.filter(function (c) { return allCategories.indexOf(c) !== -1; });
+                  if (pmCats.length !== 1 || pmCats[0] !== targetCat) {
+                    allInboxExclusive = false;
+                    break;
+                  }
+                }
+                skipVerified = threadCountMatches && allInboxExclusive;
+              } else {
+                var singleCats = liveIds.filter(function (c) { return allCategories.indexOf(c) !== -1; });
+                skipVerified = singleCats.length === 1 && singleCats[0] === targetCat;
+              }
+              if (skipVerified) {
+                alreadyVerifiedCount++;
+                if (!sampleVerifiedCategory) sampleVerifiedCategory = targetCat;
+                continue;
+              }
             }
 
             checked++;
@@ -1852,7 +1968,9 @@ var Scheduler = (function () {
       } catch (err) {
         var msg = String(err && err.message ? err.message : err);
         if (msg.indexOf('404') !== -1 || /not\s*found/i.test(msg)) {
-          StateManager.removeCategoryRetry(messageId);
+          if (!effectiveDryRun) {
+            StateManager.removeCategoryRetry(messageId);
+          }
           return { ok: true, verified: false, cancelled: true, status: 'cancelled_not_found', dryRun: effectiveDryRun };
         }
         // Apply unified exponential backoff on transient fetch failure so retry queue never hot-loops!
@@ -1864,18 +1982,18 @@ var Scheduler = (function () {
 
       var liveIds = Array.isArray(liveMsg && liveMsg.labelIds) ? liveMsg.labelIds : [];
       if (liveIds.indexOf('INBOX') === -1 || liveIds.indexOf('TRASH') !== -1 || liveIds.indexOf('SPAM') !== -1 || liveIds.indexOf('DRAFT') !== -1) {
-        StateManager.removeCategoryRetry(messageId);
+        if (!effectiveDryRun) StateManager.removeCategoryRetry(messageId);
         return { ok: true, verified: false, cancelled: true, status: 'skipped_not_in_inbox', dryRun: effectiveDryRun };
       }
 
       if (labelContext.skipLabelId && liveIds.indexOf(labelContext.skipLabelId) !== -1) {
-        StateManager.removeCategoryRetry(messageId);
+        if (!effectiveDryRun) StateManager.removeCategoryRetry(messageId);
         return { ok: true, verified: false, cancelled: true, status: 'skipped_ai_skip_label', dryRun: effectiveDryRun };
       }
       var excludedLabelIds = cfg.excludedLabelIds || [];
       for (var ex = 0; ex < excludedLabelIds.length; ex++) {
         if (liveIds.indexOf(excludedLabelIds[ex]) !== -1) {
-          StateManager.removeCategoryRetry(messageId);
+          if (!effectiveDryRun) StateManager.removeCategoryRetry(messageId);
           return { ok: true, verified: false, cancelled: true, status: 'skipped_excluded_label', dryRun: effectiveDryRun };
         }
       }
@@ -1888,7 +2006,7 @@ var Scheduler = (function () {
         for (var es = 0; es < cfg.excludedSenders.length; es++) {
           var pat = String(cfg.excludedSenders[es] || '').trim().toLowerCase();
           if (pat && fromLower.indexOf(pat) !== -1) {
-            StateManager.removeCategoryRetry(messageId);
+            if (!effectiveDryRun) StateManager.removeCategoryRetry(messageId);
             return { ok: true, verified: false, cancelled: true, status: 'cancelled_excluded_sender', dryRun: effectiveDryRun };
           }
         }
@@ -1913,7 +2031,7 @@ var Scheduler = (function () {
         var lcfg = cfgByLabelId[userIds[u]];
         if (lcfg && lcfg.protectedCategory) {
           // User added a protected label (e.g. Finance / Security) -> CANCEL category migration!
-          StateManager.removeCategoryRetry(messageId);
+          if (!effectiveDryRun) StateManager.removeCategoryRetry(messageId);
           return { ok: true, verified: false, cancelled: true, status: 'cancelled_protected_label', dryRun: effectiveDryRun };
         }
         if (lcfg && lcfg.gmailCategory && activeTabs.indexOf(lcfg.gmailCategory) !== -1) {
@@ -1936,13 +2054,13 @@ var Scheduler = (function () {
       }
 
       if (!targetCat) {
-        StateManager.removeCategoryRetry(messageId);
+        if (!effectiveDryRun) StateManager.removeCategoryRetry(messageId);
         return { ok: false, verified: false, cancelled: true, status: 'no_target_category', dryRun: effectiveDryRun };
       }
 
       // Re-validate that targetCat is STILL enabled in activeTabs!
       if (activeTabs.indexOf(targetCat) === -1) {
-        StateManager.removeCategoryRetry(messageId);
+        if (!effectiveDryRun) StateManager.removeCategoryRetry(messageId);
         return { ok: true, verified: false, cancelled: true, status: 'cancelled_tab_disabled', targetGmailCategory: targetCat, dryRun: effectiveDryRun };
       }
 
@@ -1950,7 +2068,7 @@ var Scheduler = (function () {
       // (catches user unbinding a label's Gmail category or adding an unbound/conflicting label after queueing!)
       if (userIds.length > 0) {
         if (hasUnboundOrUnknown || boundKeys.length !== 1 || boundKeys[0] !== targetCat) {
-          StateManager.removeCategoryRetry(messageId);
+          if (!effectiveDryRun) StateManager.removeCategoryRetry(messageId);
           return { ok: true, verified: false, cancelled: true, status: 'cancelled_rule_changed', targetGmailCategory: targetCat, dryRun: effectiveDryRun };
         }
       }
@@ -1959,8 +2077,9 @@ var Scheduler = (function () {
       if (liveMsg.threadId) {
         var tMeta = GmailService.getThreadMessagesMetadata(liveMsg.threadId);
         if (!tMeta.ok) {
+          var metaRetryRes = null;
           if (!effectiveDryRun) {
-            StateManager.scheduleCategoryRetry(messageId, liveMsg.threadId, targetCat, 'thread_meta_read_error: ' + (tMeta.error || 'read_error'), nowMs);
+            metaRetryRes = StateManager.scheduleCategoryRetry(messageId, liveMsg.threadId, targetCat, 'thread_meta_read_error: ' + (tMeta.error || 'read_error'), nowMs);
           }
           return {
             ok: false,
@@ -1968,6 +2087,7 @@ var Scheduler = (function () {
             cancelled: false,
             status: 'read_error',
             targetGmailCategory: targetCat,
+            retryPersisted: Boolean(metaRetryRes && (metaRetryRes.scheduled || metaRetryRes.movedToFailed)),
             error: tMeta.error || 'thread_metadata_read_failed',
             dryRun: effectiveDryRun
           };
@@ -1975,7 +2095,7 @@ var Scheduler = (function () {
         if (tMeta.messages.length > 1) {
           var sib = RuleEngine.checkThreadSiblingCategorySafety(tMeta.messages, messageId, targetCat, cfg, labelContext);
           if (!sib.safe) {
-            StateManager.removeCategoryRetry(messageId);
+            if (!effectiveDryRun) StateManager.removeCategoryRetry(messageId);
             return { ok: true, verified: false, cancelled: true, status: sib.conflictReason, targetGmailCategory: targetCat, dryRun: effectiveDryRun };
           }
         }
@@ -2075,6 +2195,119 @@ var Scheduler = (function () {
     });
   }
 
+  /**
+   * Resumes an incomplete History-expired compensation scan from its persisted pageToken (#8).
+   * Respects critical storage health, global dry-run, and pendingQueue backpressure.
+   */
+  function resumeHistoryCompensation(options) {
+    var opts = options || {};
+    return withUserLock(opts, function () {
+      var nowMs = opts.nowMs || Date.now();
+      var cfg = ConfigManager.getConfig();
+      if (cfg.dryRun || opts.dryRun) {
+        return { status: 'dry_run_skipped', added: 0, hasMore: Boolean(StateManager.getHistoryCompensationState()) };
+      }
+      if (StateManager.checkCriticalStorageHealth) {
+        var health = StateManager.checkCriticalStorageHealth();
+        if (!health.healthy) {
+          return { status: 'storage_corrupted', added: 0, hasMore: true, corruptedKeys: health.corruptedKeys };
+        }
+      }
+      var compState = StateManager.getHistoryCompensationState();
+      if (!compState || !compState.nextPageToken) {
+        return { status: 'idle', added: 0, hasMore: false };
+      }
+      var compCap = opts.maxMessages || cfg.maxCompensationMessages || 30;
+      var query = compState.query || 'in:inbox newer_than:2d';
+      var pageToken = compState.nextPageToken;
+      var discovered = [];
+      var nextToken = '';
+
+      while (discovered.length < compCap) {
+        var page = GmailService.listMessages(query, Math.min(compCap - discovered.length, 50), pageToken);
+        var msgs = (page && Array.isArray(page.messages)) ? page.messages : [];
+        for (var i = 0; i < msgs.length; i++) {
+          if (msgs[i].id) discovered.push(msgs[i].id);
+        }
+        if (page && page.nextPageToken) {
+          if (discovered.length >= compCap) {
+            nextToken = String(page.nextPageToken);
+            break;
+          }
+          pageToken = page.nextPageToken;
+        } else {
+          nextToken = '';
+          break;
+        }
+      }
+
+      var persistRes = StateManager.enqueuePendingMessages(discovered, nowMs, {
+        maxItems: opts.maxPendingItems
+      });
+      if (!persistRes.allPersisted || persistRes.writeFailed) {
+        AppLogger.warn('history_compensation_backpressure', {
+          outcome: 'compensation_resume_held',
+          skipReason: 'overflow=' + persistRes.overflowCount + (persistRes.writeFailed ? ',write_failed=true' : '')
+        });
+        return {
+          status: persistRes.writeFailed ? 'write_failed' : 'backpressure',
+          added: persistRes.addedCount,
+          hasMore: true
+        };
+      }
+
+      if (nextToken) {
+        StateManager.setHistoryCompensationState(Object.assign({}, compState, {
+          nextPageToken: nextToken,
+          scannedCount: (compState.scannedCount || 0) + discovered.length
+        }));
+      } else {
+        StateManager.clearHistoryCompensationState();
+      }
+      AppLogger.info('history_compensation_resumed', {
+        outcome: nextToken ? 'partial_resumed' : 'compensation_completed',
+        skipReason: 'added=' + persistRes.addedCount + ',hasMore=' + Boolean(nextToken)
+      });
+      return {
+        status: 'ok',
+        added: persistRes.addedCount,
+        discovered: discovered.length,
+        hasMore: Boolean(nextToken)
+      };
+    });
+  }
+
+  /**
+   * Inspects & requeues both standard failed tasks and category failed tasks under user lock (#9).
+   */
+  function getFailedTasksSummary() {
+    return StateManager.getFailedTasksSummary();
+  }
+
+  function requeueFailedTasks(options) {
+    var opts = options || {};
+    return withUserLock(opts, function () {
+      var cfg = ConfigManager.getConfig();
+      if (cfg.dryRun || opts.dryRun) {
+        return { status: 'dry_run_skipped', requeued: 0, remaining: StateManager.getFailedQueue().length };
+      }
+      var res = StateManager.requeueFailedTasks(opts.nowMs || Date.now(), opts);
+      return Object.assign({ status: res.writeFailed ? 'write_failed' : 'ok' }, res);
+    });
+  }
+
+  function requeueCategoryFailedTasks(options) {
+    var opts = options || {};
+    return withUserLock(opts, function () {
+      var cfg = ConfigManager.getConfig();
+      if (cfg.dryRun || opts.dryRun) {
+        return { status: 'dry_run_skipped', requeued: 0, remaining: StateManager.getCategoryFailedQueue().length };
+      }
+      var res = StateManager.requeueCategoryFailedTasks(opts.nowMs || Date.now(), opts);
+      return Object.assign({ status: res.writeFailed ? 'write_failed' : 'ok' }, res);
+    });
+  }
+
   return {
     HANDLER_SCHEDULED_CHECK: HANDLER_SCHEDULED_CHECK,
     TRIGGER_MAX_DURATION_MS: TRIGGER_MAX_DURATION_MS,
@@ -2098,6 +2331,10 @@ var Scheduler = (function () {
     resetBatchJob: resetBatchJob,
     syncLabeledEmailsToGmailCategories: syncLabeledEmailsToGmailCategories,
     processDueCategoryRetries: processDueCategoryRetries,
-    resyncSingleMessageCategory: resyncSingleMessageCategory
+    resyncSingleMessageCategory: resyncSingleMessageCategory,
+    resumeHistoryCompensation: resumeHistoryCompensation,
+    getFailedTasksSummary: getFailedTasksSummary,
+    requeueFailedTasks: requeueFailedTasks,
+    requeueCategoryFailedTasks: requeueCategoryFailedTasks
   };
 })();
