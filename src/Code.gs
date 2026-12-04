@@ -143,7 +143,7 @@ function onManualClassifyMessage(e) {
     .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildMessageContextCard(messageId, lang, result)));
 
   // Signal Gmail host that underlying message labels changed (clears contextual add-on cache)
-  if (!isDryRun && result && result.modified) {
+  if (result && !result.dryRun && result.modified) {
     builder.setStateChanged(true);
   }
   return builder.build();
@@ -159,6 +159,28 @@ function onAddAiSkipLabelAction(e) {
     .setStateChanged(true)
     .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildMessageContextCard(messageId, lang, null)))
     .build();
+}
+
+function onResyncSingleMessageCategoryAction(e) {
+  var lang = I18n.resolveLanguage(e);
+  var params = (e && e.parameters) || {};
+  var messageId = params.messageId || '';
+  var targetCategory = params.targetCategory || '';
+  var res = Scheduler.resyncSingleMessageCategory(messageId, {
+    targetCategory: targetCategory
+  });
+  var catName = I18n.formatGmailCategoryPlainName(res.targetGmailCategory || targetCategory, lang) || (res.targetGmailCategory || targetCategory);
+  var note = res && res.verified
+    ? I18n.t('resyncCatSuccessMsg', lang, { cat: catName })
+    : I18n.t('resyncCatFailMsg', lang, { status: (res && res.status) || 'error' });
+
+  var builder = CardService.newActionResponseBuilder()
+    .setNotification(CardService.newNotification().setText(note))
+    .setNavigation(CardService.newNavigation().updateCard(HomeUI.buildMessageContextCard(messageId, lang, null)));
+  if (res && res.modified && !res.dryRun) {
+    builder.setStateChanged(true);
+  }
+  return builder.build();
 }
 
 // ============================================================
@@ -579,12 +601,13 @@ function onSaveBasicSettingsAction(e) {
     nextStyle = newLang === 'en' ? 'en' : 'zh';
   }
 
-  // Bind new API Key strictly to the target Base URL host
+  // Bind new API Key strictly to the target Base URL host; NEVER silently transfer data consent to a new host!
+  var targetHost = Security.safeExtractHost(baseUrl);
+  var prevConsentedHost = (cfg.aiDataConsent && cfg.aiDataConsent.consentedHost)
+    ? String(cfg.aiDataConsent.consentedHost).trim().toLowerCase()
+    : '';
   if (form.apiKey && String(form.apiKey).trim()) {
     Security.setPrimaryApiKey(form.apiKey, baseUrl);
-    if (cfg.aiDataConsent && cfg.aiDataConsent.accepted) {
-      ConfigManager.recordAiDataConsent(true, Security.safeExtractHost(baseUrl));
-    }
   }
 
   var chosenModel = (form.pickedModel && String(form.pickedModel).trim())
@@ -612,15 +635,29 @@ function onSaveBasicSettingsAction(e) {
   }
 
   var binding = Security.checkKeyHostBinding(saved.api.baseUrl, false);
-  var banner = (!binding.ok && binding.hostMismatch)
-    ? {
+  var consentHostMismatch = Boolean(
+    saved.aiDataConsent && saved.aiDataConsent.accepted === true &&
+    targetHost && prevConsentedHost && targetHost !== prevConsentedHost
+  );
+  var banner;
+  if (!binding.ok && binding.hostMismatch) {
+    banner = {
       kind: 'warning',
       text: I18n.t('apiKeyHostChangedWarn', newLang, {
         newHost: binding.targetHost || '-',
         oldHost: binding.boundHost || '-'
       })
-    }
-    : { kind: 'success', text: I18n.t('savedOk', newLang) };
+    };
+  } else if (consentHostMismatch) {
+    banner = {
+      kind: 'warning',
+      text: newLang === 'en'
+        ? ('Saved. AI provider host changed to ' + targetHost + '; please re-authorize data consent in Privacy & Safety.')
+        : ('已保存。AI 服务商域名已变更为 ' + targetHost + '，请前往“隐私与安全”重新确认第三方传输授权。')
+    };
+  } else {
+    banner = { kind: 'success', text: I18n.t('savedOk', newLang) };
+  }
 
   return CardService.newActionResponseBuilder()
     .setNavigation(CardService.newNavigation().updateCard(SettingsUI.buildSettingsCard(newLang, banner)))
@@ -634,18 +671,17 @@ function onTestConnectionAction(e) {
   var baseUrl = String(form.baseUrl !== undefined ? form.baseUrl : (cfg.api.baseUrl || '')).trim();
   var typedKey = form.apiKey && String(form.apiKey).trim() ? String(form.apiKey).trim() : '';
 
-  if (typedKey) {
-    Security.setPrimaryApiKey(typedKey, baseUrl);
-  }
-
   var chosenModel = (form.pickedModel && String(form.pickedModel).trim())
     ? String(form.pickedModel).trim()
     : String(form.model !== undefined ? form.model : (cfg.api.model || '')).trim();
 
-  var res = AIService.testConnection({
+  // Pass typedKey transiently so testing never clobbers the user's saved production API key
+  var testParams = {
     baseUrl: baseUrl,
     model: chosenModel
-  });
+  };
+  if (typedKey) testParams.apiKey = typedKey;
+  var res = AIService.testConnection(testParams);
 
   var draft = {
     provider: form.provider || cfg.api.provider,
@@ -665,12 +701,11 @@ function onFetchModelsAction(e) {
   var form = (e && e.formInput) || {};
   var cfg = ConfigManager.getConfig();
   var baseUrl = String(form.baseUrl !== undefined ? form.baseUrl : (cfg.api.baseUrl || '')).trim();
+  var typedKey = form.apiKey && String(form.apiKey).trim() ? String(form.apiKey).trim() : '';
 
-  if (form.apiKey && String(form.apiKey).trim()) {
-    Security.setPrimaryApiKey(form.apiKey, baseUrl);
-  }
-
-  var res = AIService.fetchModels({ baseUrl: baseUrl });
+  var fetchParams = { baseUrl: baseUrl };
+  if (typedKey) fetchParams.apiKey = typedKey;
+  var res = AIService.fetchModels(fetchParams);
   var draft = {
     provider: form.provider || cfg.api.provider,
     baseUrl: baseUrl,
@@ -698,6 +733,7 @@ function onSaveUsageBudgetAction(e) {
   var form = (e && e.formInput) || {};
   ConfigManager.saveConfig({
     dailyTokenBudget: form.dailyTokenBudget,
+    dailyApiCallLimit: form.dailyApiCallLimit,
     maxBodyChars: form.maxBodyChars,
     bufferSeconds: form.bufferSeconds
   });
@@ -931,15 +967,18 @@ function onSaveBackupApiAction(e) {
   var lang = I18n.resolveLanguage(e);
   var form = (e && e.formInput) || {};
   var backupUrl = String(form.backupBaseUrl || '').trim();
+  var backupAuthorized = form.backupAuthorized === 'true';
   if (form.backupApiKey && String(form.backupApiKey).trim()) {
     Security.setBackupApiKey(form.backupApiKey, backupUrl);
   }
   ConfigManager.saveConfig({
     backupApi: {
-      authorizedByUser: form.backupAuthorized === 'true',
+      authorizedByUser: backupAuthorized,
       enabled: form.backupEnabled === 'true',
       baseUrl: backupUrl,
-      model: form.backupModel || ''
+      model: form.backupModel || '',
+      consentedHost: backupAuthorized ? Security.safeExtractHost(backupUrl) : '',
+      consentedAt: backupAuthorized ? new Date().toISOString() : ''
     }
   });
   var msg = I18n.t('savedOk', lang);
@@ -958,15 +997,13 @@ function onTestBackupConnectionAction(e) {
   var backupModel = String(form.backupModel !== undefined ? form.backupModel : (cfg.backupApi.model || '')).trim();
   var typedKey = form.backupApiKey && String(form.backupApiKey).trim() ? String(form.backupApiKey).trim() : '';
 
-  if (typedKey) {
-    Security.setBackupApiKey(typedKey, backupUrl);
-  }
-
-  var res = AIService.testConnection({
+  var testBackupParams = {
     baseUrl: backupUrl,
     model: backupModel,
     useBackup: true
-  });
+  };
+  if (typedKey) testBackupParams.apiKey = typedKey;
+  var res = AIService.testConnection(testBackupParams);
 
   var draft = {
     authorizedByUser: form.backupAuthorized === 'true',

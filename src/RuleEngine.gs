@@ -97,31 +97,33 @@ var RuleEngine = (function () {
     var hasPrimary = liveLabelIds.indexOf('CATEGORY_PERSONAL') !== -1;
     var configs = Array.isArray(matchedConfigs) ? matchedConfigs : [];
 
-    // Priority 1: Explicit per-label Gmail category bindings (applies uniformly to all enabled Gmail tabs)
+    // Priority 1: Explicit per-label Gmail category bindings (order-independent set evaluation!)
     if (configs.length > 0) {
-      var boundCats = [];
+      var distinctBoundMap = {};
+      var distinctBoundCats = [];
+      var hasUnboundLabel = false;
       for (var i = 0; i < configs.length; i++) {
         var cat = configs[i].gmailCategory ? String(configs[i].gmailCategory) : '';
         if (cat && activeTabs.indexOf(cat) !== -1) {
-          boundCats.push(cat);
+          if (!distinctBoundMap[cat]) {
+            distinctBoundMap[cat] = true;
+            distinctBoundCats.push(cat);
+          }
         } else {
-          boundCats.push('');
+          hasUnboundLabel = true;
         }
       }
 
-      var target = boundCats[0];
-      if (target) {
-        var allAgree = true;
-        for (var j = 1; j < boundCats.length; j++) {
-          if (boundCats[j] !== target) {
-            allAgree = false;
-            break;
-          }
-        }
-        if (!allAgree) {
-          // Mixed bound + unbound labels -> conservative, stay in Primary
+      if (distinctBoundCats.length > 1) {
+        // Conflicting bound tabs across matched labels -> stay conservatively in Primary (order-independent)
+        return '';
+      }
+      if (distinctBoundCats.length === 1) {
+        if (hasUnboundLabel) {
+          // Mixed bound + unbound labels -> stay conservatively in Primary regardless of array order
           return '';
         }
+        var target = distinctBoundCats[0];
         if (liveLabelIds.indexOf(target) !== -1 && !hasPrimary && !isManual) {
           return '';
         }
@@ -553,12 +555,60 @@ var RuleEngine = (function () {
     };
   }
 
+  /**
+   * Inspects sibling messages in the same Gmail thread before applying a thread-level
+   * category move (Threads.modify), preventing a single message's category change from
+   * overriding AI/Skip, excluded labels/senders, protected labels, or conflicting tabs on siblings.
+   */
+  function checkThreadSiblingCategorySafety(threadMessages, targetMessageId, targetCategoryId, config, labelContext) {
+    if (!Array.isArray(threadMessages) || threadMessages.length <= 1) {
+      return { safe: true, conflictReason: '', conflictMessageId: '' };
+    }
+    var cfg = config || {};
+    var excludedLabelIds = Array.isArray(cfg.excludedLabelIds) ? cfg.excludedLabelIds : [];
+    var excludedSenders = Array.isArray(cfg.excludedSenders) ? cfg.excludedSenders : [];
+    var byId = (labelContext && labelContext.byId) ? labelContext.byId : {};
+    var skipLabelId = labelContext ? labelContext.skipLabelId : '';
+
+    for (var i = 0; i < threadMessages.length; i++) {
+      var m = threadMessages[i];
+      if (!m || m.id === targetMessageId) continue;
+      var ids = Array.isArray(m.labelIds) ? m.labelIds : [];
+      // Skip non-inbox / trash / spam / draft / sent-only siblings? Wait: AI/Skip on ANY sibling protects the thread!
+      if (skipLabelId && ids.indexOf(skipLabelId) !== -1) {
+        return { safe: false, conflictReason: 'thread_sibling_ai_skip', conflictMessageId: m.id };
+      }
+      for (var e = 0; e < excludedLabelIds.length; e++) {
+        if (ids.indexOf(excludedLabelIds[e]) !== -1) {
+          return { safe: false, conflictReason: 'thread_sibling_excluded_label', conflictMessageId: m.id };
+        }
+      }
+      var headers = (m.payload && Array.isArray(m.payload.headers)) ? m.payload.headers : [];
+      var fromHeader = MailPreprocessor.getHeader(headers, 'From');
+      if (fromHeader && matchesExcludedSender(fromHeader, excludedSenders)) {
+        return { safe: false, conflictReason: 'thread_sibling_excluded_sender', conflictMessageId: m.id };
+      }
+      for (var l = 0; l < ids.length; l++) {
+        var lcfg = byId[ids[l]];
+        if (!lcfg) continue;
+        if (lcfg.protectedCategory) {
+          return { safe: false, conflictReason: 'thread_sibling_protected_label', conflictMessageId: m.id };
+        }
+        if (lcfg.gmailCategory && lcfg.gmailCategory !== targetCategoryId) {
+          return { safe: false, conflictReason: 'thread_sibling_category_conflict', conflictMessageId: m.id };
+        }
+      }
+    }
+    return { safe: true, conflictReason: '', conflictMessageId: '' };
+  }
+
   return {
     AUTOMATION_RANK: AUTOMATION_RANK,
     getGmailCategorySkipInfo: getGmailCategorySkipInfo,
     isNonPrimaryCategoryMessage: isNonPrimaryCategoryMessage,
     evaluatePreAiEligibility: evaluatePreAiEligibility,
     detectProtectiveReasons: detectProtectiveReasons,
+    checkThreadSiblingCategorySafety: checkThreadSiblingCategorySafety,
     resolvePostAiActions: resolvePostAiActions
   };
 })();

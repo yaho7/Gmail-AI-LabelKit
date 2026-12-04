@@ -243,70 +243,106 @@ var Security = (function () {
     };
   }
 
-  function analyzeAndRedactSensitiveContent(subject, body, from) {
+  function redactSensitiveText(inputText, isOtpHint) {
+    var s = String(inputText || '');
+    if (!s) return { text: '', hadRedactions: false };
+    var hadRedactions = false;
+
+    var otpBodyRe = /(?:验证码|校验码|动态码|安全码|verification code|security code|passcode|one-?time code|otp)(?:\s*(?:is|are|为|是))?[^\dA-Za-z]{0,12}([A-Z0-9]{4,8})/gi;
+    var resetUrlRe = /https?:\/\/[^\s<>")]+(?:reset[-_]?pass|password[-_]?reset|verify[-_]?email|magic[-_]?link|auth\/callback|token=[A-Za-z0-9._\-]{8,}|code=[A-Za-z0-9._\-]{8,})[^\s<>")]*/gi;
+    var sensitiveUrlParamRe = /([?&](?:token|access_token|id_token|refresh_token|auth|auth_token|session|session_id|sid|sig|signature|secret|key|api_key|apikey|password|passwd|pwd|jwt|ticket|nonce|otp|code)=)[^&\s<>")']+/gi;
+    var secretTokenRe = /(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|sk-(?:or-v1-)?[A-Za-z0-9_\-]{12,}|gsk_[A-Za-z0-9_\-]{12,}|ghp_[A-Za-z0-9]{16,}|gho_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[A-Za-z0-9_\-]{16,}|xox[baprs]-[A-Za-z0-9\-]{10,}|Bearer\s+[A-Za-z0-9._\-]{12,}|eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})/g;
+
+    s = s.replace(otpBodyRe, function (match, code) {
+      hadRedactions = true;
+      return match.replace(code, '[REDACTED_CODE]');
+    });
+
+    s = s.replace(resetUrlRe, function () {
+      hadRedactions = true;
+      return '[REDACTED_AUTH_LINK]';
+    });
+
+    s = s.replace(sensitiveUrlParamRe, function (_, prefix) {
+      hadRedactions = true;
+      return prefix + '[REDACTED]';
+    });
+
+    s = s.replace(secretTokenRe, function () {
+      hadRedactions = true;
+      return '[REDACTED_SECRET]';
+    });
+
+    s = s.replace(/((?:code|码|口令|otp|pin)[^0-9A-Za-z]{0,12})\b\d{4,8}\b/gi, function (_, prefix) {
+      hadRedactions = true;
+      return prefix + '[REDACTED_CODE]';
+    });
+
+    s = s.replace(/\b(?:\d{4}[-\s]?){3}\d{4}\b/g, function () {
+      hadRedactions = true;
+      return '[REDACTED_CARD_NUMBER]';
+    });
+
+    if (isOtpHint) {
+      s = s.replace(/\b\d{4,8}\b/g, function () {
+        hadRedactions = true;
+        return '[REDACTED_CODE]';
+      });
+    }
+
+    return { text: s, hadRedactions: hadRedactions };
+  }
+
+  function redactOutgoingPayloadText(payloadText) {
+    return redactSensitiveText(payloadText, false).text;
+  }
+
+  function analyzeAndRedactSensitiveContent(subject, body, from, extra) {
+    var opts = extra || {};
     var subj = String(subject || '');
     var text = String(body || '');
+    var rawBody = opts.rawBody ? String(opts.rawBody) : '';
+    var threadCtx = opts.threadContext ? String(opts.threadContext) : '';
+    var attachments = Array.isArray(opts.attachmentNames) ? opts.attachmentNames : [];
     var sender = String(from || '');
-    var combined = subj + '\n' + text;
+
+    // Inspect raw pre-cleaned/pre-truncated body AND threadContext BEFORE truncation could hide keywords
+    var detectionBody = rawBody ? (rawBody + '\n' + text) : text;
+    var detectionFull = subj + '\n' + detectionBody + (threadCtx ? ('\n' + threadCtx) : '');
 
     var reasons = [];
 
     var otpSubjectRe = /(验证码|校验码|动态码|安全码|登录确认|二次验证|两步验证|verification code|security code|one-?time (?:password|passcode|code)|otp\b|2fa\b|mfa\b|sign-?in code|login code)/i;
-    var otpBodyRe = /(?:验证码|校验码|动态码|安全码|verification code|security code|passcode|one-?time code|otp)[^\dA-Za-z]{0,20}([A-Z0-9]{4,8})/gi;
+    var otpBodyRe = /(?:验证码|校验码|动态码|安全码|verification code|security code|passcode|one-?time code|otp)(?:\s*(?:is|are|为|是))?[^\dA-Za-z]{0,12}([A-Z0-9]{4,8})/gi;
 
     var resetSubjectRe = /(重置密码|找回密码|修改密码|密码重置|password reset|reset your password|forgot your password|magic link|sign-?in link|confirm your login)/i;
     var resetUrlRe = /https?:\/\/[^\s<>")]+(?:reset[-_]?pass|password[-_]?reset|verify[-_]?email|magic[-_]?link|auth\/callback|token=[A-Za-z0-9._\-]{12,}|code=[A-Za-z0-9._\-]{12,})[^\s<>")]*/gi;
 
     var securityAlertRe = /(异常登录|新设备登录|安全告警|安全提醒|未经授权|unusual sign-?in|suspicious login|new device signed in|security alert|unauthorized access|account recovery|recovery key|backup codes?)/i;
 
-    var secretTokenRe = /(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|sk-(?:or-v1-)?[A-Za-z0-9_\-]{16,}|gsk_[A-Za-z0-9_\-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[A-Za-z0-9_\-]{20,})/g;
-
-    var isOtpMail = otpSubjectRe.test(subj) || (otpBodyRe.test(text) && /(分钟内有效|valid for|expires in|不要泄露|do not share|never share)/i.test(text));
+    var isOtpInBody = otpBodyRe.test(detectionBody) && /(分钟内有效|valid for|expires in|不要泄露|do not share|never share)/i.test(detectionBody);
     otpBodyRe.lastIndex = 0;
+    var isOtpInThread = threadCtx ? otpBodyRe.test(threadCtx) : false;
+    otpBodyRe.lastIndex = 0;
+    var isOtpMail = otpSubjectRe.test(subj) || isOtpInBody || isOtpInThread;
 
-    var isPasswordResetMail = resetSubjectRe.test(subj) || (resetUrlRe.test(text) && /(密码|password|reset|重置)/i.test(combined));
+    var isPasswordResetMail = resetSubjectRe.test(subj) || (resetUrlRe.test(detectionFull) && /(密码|password|reset|重置)/i.test(detectionFull));
     resetUrlRe.lastIndex = 0;
 
-    var isSecurityAlertMail = securityAlertRe.test(subj) || (securityAlertRe.test(text) && /(no-?reply|security|account|auth|verify|support|admin)/i.test(sender));
+    var isSecurityAlertMail = securityAlertRe.test(subj) || (securityAlertRe.test(detectionBody) && /(no-?reply|security|account|auth|verify|support|admin)/i.test(sender));
 
     if (isOtpMail) reasons.push('otp_verification');
     if (isPasswordResetMail) reasons.push('password_reset');
     if (isSecurityAlertMail) reasons.push('security_alert');
 
-    var redactedBody = text;
-    var hadRedactions = false;
-
-    redactedBody = redactedBody.replace(otpBodyRe, function (match, code) {
-      hadRedactions = true;
-      return match.replace(code, '[REDACTED_CODE]');
-    });
-
-    redactedBody = redactedBody.replace(resetUrlRe, function () {
-      hadRedactions = true;
-      return '[REDACTED_AUTH_LINK]';
-    });
-
-    redactedBody = redactedBody.replace(secretTokenRe, function () {
-      hadRedactions = true;
-      return '[REDACTED_SECRET]';
-    });
-
-    redactedBody = redactedBody.replace(/((?:code|码|口令)[^0-9]{0,12})\b\d{4,8}\b/gi, function (_, prefix) {
-      hadRedactions = true;
-      return prefix + '[REDACTED_CODE]';
-    });
-
-    redactedBody = redactedBody.replace(/\b(?:\d{4}[-\s]?){3}\d{4}\b/g, function () {
-      hadRedactions = true;
-      return '[REDACTED_CARD_NUMBER]';
-    });
-
-    var redactedSubject = subj.replace(/\b\d{4,8}\b/g, function (digits) {
-      if (otpSubjectRe.test(subj)) {
-        hadRedactions = true;
-        return '[REDACTED_CODE]';
-      }
-      return digits;
+    var subjRed = redactSensitiveText(subj, otpSubjectRe.test(subj));
+    var bodyRed = redactSensitiveText(text, false);
+    var threadRed = redactSensitiveText(threadCtx, false);
+    var hadRedactions = subjRed.hadRedactions || bodyRed.hadRedactions || threadRed.hadRedactions;
+    var redactedAttachments = attachments.map(function (name) {
+      var r = redactSensitiveText(name, false);
+      if (r.hadRedactions) hadRedactions = true;
+      return r.text;
     });
 
     var isDeterministicSensitive = isOtpMail || isPasswordResetMail || isSecurityAlertMail;
@@ -316,8 +352,10 @@ var Security = (function () {
       sensitiveCategory: isDeterministicSensitive ? 'security' : null,
       reasons: reasons,
       hadRedactions: hadRedactions,
-      redactedSubject: redactedSubject,
-      redactedBody: redactedBody
+      redactedSubject: subjRed.text,
+      redactedBody: bodyRed.text,
+      redactedThreadContext: threadRed.text,
+      redactedAttachmentNames: redactedAttachments
     };
   }
 
@@ -374,6 +412,8 @@ var Security = (function () {
     maskApiKey: maskApiKey,
     getSecretStatus: getSecretStatus,
     analyzeAndRedactSensitiveContent: analyzeAndRedactSensitiveContent,
+    redactSensitiveText: redactSensitiveText,
+    redactOutgoingPayloadText: redactOutgoingPayloadText,
     sanitizeUntrustedField: sanitizeUntrustedField,
     buildUntrustedEmailBlock: buildUntrustedEmailBlock
   };

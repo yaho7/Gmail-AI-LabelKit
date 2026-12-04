@@ -378,6 +378,7 @@ var MailPreprocessor = (function () {
       subject: subject,
       date: date,
       body: cleaned.cleanedBody,
+      rawBodyForSensitiveCheck: String(rawBody || '').slice(0, 40000),
       originalLength: cleaned.originalLength,
       wasTruncated: cleaned.wasTruncated,
       isShortReply: cleaned.isShortReply,

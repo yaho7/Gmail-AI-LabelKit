@@ -267,27 +267,58 @@ var GmailService = (function () {
   }
 
   /**
-   * Two-step category reassignment (Nuke & Pave) for emails that already carry a CATEGORY_*
-   * label on Gmail's backend yet remain visually stuck in Primary:
-   * Step 1: Strip ALL 5 CATEGORY_* labels on the thread/message (triggers real state transition).
-   * Step 2: Freshly add ONLY targetCategoryId so Gmail re-routes the inbox tab.
-   * Strictly restricted to CATEGORY_* labels — never touches INBOX, UNREAD, or user labels.
+   * Two-step category reassignment (Nuke & Pave) used ONLY as an explicit repair mechanism
+   * when an email already carries a CATEGORY_* label yet remains visually stuck in Primary.
+   * Captures previous categories and attempts best-effort rollback if Step 2 fails.
    */
-  function reassignCategoryTwoStep(messageId, threadId, targetCategoryId) {
+  function reassignCategoryTwoStep(messageId, threadId, targetCategoryId, previousCategories) {
     var targetId = String(targetCategoryId || '').trim();
     if (!targetId || GMAIL_CATEGORY_LABEL_IDS.indexOf(targetId) === -1 || targetId === 'CATEGORY_PERSONAL') {
       return { modified: false, resultingLabelIds: null };
     }
+    var prevCats = Array.isArray(previousCategories)
+      ? previousCategories.filter(function (c) { return GMAIL_CATEGORY_LABEL_IDS.indexOf(c) !== -1; })
+      : [];
     var removeAllBody = { removeLabelIds: GMAIL_CATEGORY_LABEL_IDS.slice() };
     var otherCats = GMAIL_CATEGORY_LABEL_IDS.filter(function (c) { return c !== targetId; });
     var addTargetBody = { addLabelIds: [targetId], removeLabelIds: otherCats };
 
     if (threadId) {
       Gmail.Users.Threads.modify(removeAllBody, 'me', String(threadId));
-      Gmail.Users.Threads.modify(addTargetBody, 'me', String(threadId));
+      try {
+        Gmail.Users.Threads.modify(addTargetBody, 'me', String(threadId));
+      } catch (step2Err) {
+        var rolledBack = false;
+        var restoreIds = prevCats.length > 0 ? prevCats : [targetId];
+        try {
+          Gmail.Users.Threads.modify({ addLabelIds: restoreIds }, 'me', String(threadId));
+          rolledBack = true;
+        } catch (rbErr) {
+          // ignore secondary rollback failure
+        }
+        var wrappedErr = new Error('Two-step category add failed (rolledBack=' + rolledBack + '): ' + (step2Err && step2Err.message ? step2Err.message : step2Err));
+        wrappedErr.step2Failed = true;
+        wrappedErr.rolledBack = rolledBack;
+        throw wrappedErr;
+      }
     } else if (messageId) {
       Gmail.Users.Messages.modify(removeAllBody, 'me', String(messageId));
-      Gmail.Users.Messages.modify(addTargetBody, 'me', String(messageId));
+      try {
+        Gmail.Users.Messages.modify(addTargetBody, 'me', String(messageId));
+      } catch (step2MsgErr) {
+        var msgRolledBack = false;
+        var msgRestoreIds = prevCats.length > 0 ? prevCats : [targetId];
+        try {
+          Gmail.Users.Messages.modify({ addLabelIds: msgRestoreIds }, 'me', String(messageId));
+          msgRolledBack = true;
+        } catch (rbMsgErr) {
+          // ignore secondary rollback failure
+        }
+        var wrappedMsgErr = new Error('Two-step category add failed (rolledBack=' + msgRolledBack + '): ' + (step2MsgErr && step2MsgErr.message ? step2MsgErr.message : step2MsgErr));
+        wrappedMsgErr.step2Failed = true;
+        wrappedMsgErr.rolledBack = msgRolledBack;
+        throw wrappedMsgErr;
+      }
     } else {
       return { modified: false, resultingLabelIds: null };
     }
@@ -309,6 +340,28 @@ var GmailService = (function () {
       removeLabelIds: GMAIL_CATEGORY_LABEL_IDS.slice(),
       resultingLabelIds: resultingLabelIds
     };
+  }
+
+  /**
+   * Fetches lightweight metadata (labelIds + From header) for all messages in a thread,
+   * used to enforce thread-level sibling safety guards before modifying thread categories.
+   */
+  function getThreadMessagesMetadata(threadId) {
+    if (!threadId) return { ok: true, messages: [] };
+    try {
+      var thread = Gmail.Users.Threads.get('me', String(threadId), {
+        format: 'metadata',
+        metadataHeaders: ['From']
+      });
+      var msgs = (thread && Array.isArray(thread.messages)) ? thread.messages : [];
+      return { ok: true, messages: msgs };
+    } catch (e) {
+      return {
+        ok: false,
+        messages: [],
+        error: String(e && e.message ? e.message : e)
+      };
+    }
   }
 
   /**
@@ -386,6 +439,7 @@ var GmailService = (function () {
     listMessages: listMessages,
     getMessage: getMessage,
     getThreadMinimalContext: getThreadMinimalContext,
+    getThreadMessagesMetadata: getThreadMessagesMetadata,
     modifyMessage: modifyMessage,
     modifyThreadCategory: modifyThreadCategory,
     reassignCategoryTwoStep: reassignCategoryTwoStep,

@@ -347,10 +347,10 @@ var SettingsUI = (function () {
       .addWidget(CardService.newDecoratedText()
         .setStartIcon(UITheme.icon(CardService.Icon.DOLLAR))
         .setTopLabel(t('todayTokenLabel'))
-        .setText(UITheme.bold(UITheme.formatNumber(today.totalTokens || 0)) + ' ' +
-          UITheme.muted('(' + (lang === 'en' ? 'calls: ' : '调用：') + UITheme.formatNumber(today.apiCalls || 0) + ')'))
+        .setText(UITheme.bold(UITheme.formatNumber((today.totalTokens || 0) + (today.estimatedTokens || 0))) + ' ' +
+          UITheme.muted('(' + (lang === 'en' ? 'HTTP: ' : '请求：') + UITheme.formatNumber(Math.max(today.httpRequests || 0, today.apiCalls || 0)) + ')'))
         .setBottomLabel(today.hasUnknownUsage
-          ? t('tokensUnknown')
+          ? (t('tokensUnknown') + ' · ~' + UITheme.formatNumber(today.estimatedTokens || 0) + ' est')
           : (lang === 'en'
             ? 'In ' + UITheme.formatNumber(today.promptTokens) + ' / Out ' + UITheme.formatNumber(today.completionTokens)
             : '输入 ' + UITheme.formatNumber(today.promptTokens) + ' / 输出 ' + UITheme.formatNumber(today.completionTokens)))
@@ -374,9 +374,9 @@ var SettingsUI = (function () {
         .setBottomLabel((today.runtimeSeconds || 0) + 's / ' + (today.runtimeLimitSeconds || 4500) + 's')
         .setWrapText(true))
       .addWidget(CardService.newDecoratedText()
-        .setTopLabel(lang === 'en' ? 'Cumulative (' + (total.daysTracked || 0) + 'd)' : '累计统计（近 ' + (total.daysTracked || 0) + ' 天）')
-        .setText(UITheme.bold(UITheme.formatNumber(total.totalTokens || 0)) + ' tokens · ' +
-          UITheme.formatNumber(total.apiCalls || 0) + (lang === 'en' ? ' calls' : ' 次调用'))
+        .setTopLabel(lang === 'en' ? 'Last 30 Days (' + (total.daysTracked || 0) + 'd tracked)' : '近 30 天滚动统计（已记录 ' + (total.daysTracked || 0) + ' 天）')
+        .setText(UITheme.bold(UITheme.formatNumber((total.totalTokens || 0) + (total.estimatedTokens || 0))) + ' tokens · ' +
+          UITheme.formatNumber(Math.max(total.httpRequests || 0, total.apiCalls || 0)) + (lang === 'en' ? ' requests' : ' 次请求'))
         .setWrapText(true));
 
     var budgetSection = CardService.newCardSection()
@@ -385,6 +385,10 @@ var SettingsUI = (function () {
         .setFieldName('dailyTokenBudget')
         .setTitle(t('usageDailyBudgetField'))
         .setValue(String(cfg.dailyTokenBudget || 0)))
+      .addWidget(CardService.newTextInput()
+        .setFieldName('dailyApiCallLimit')
+        .setTitle(lang === 'en' ? 'Daily API Call Limit (0 = unlimited)' : '每日 API 调用次数上限（0 为不限）')
+        .setValue(String(cfg.dailyApiCallLimit || 0)))
       .addWidget(CardService.newTextInput()
         .setFieldName('maxBodyChars')
         .setTitle(t('usageMaxBodyField'))
@@ -490,8 +494,15 @@ var SettingsUI = (function () {
 
     var logs = allLogs.filter(function (entry) {
       if (filter === 'errors') return entry.level === 'ERROR' || entry.level === 'WARN' || Boolean(entry.error);
-      if (filter === 'classified') return Array.isArray(entry.labelNames) && entry.labelNames.length > 0;
-      if (filter === 'skipped') return Boolean(entry.skipReason);
+      if (filter === 'classified') {
+        return entry.event === 'message_classified' ||
+          Boolean(entry.appliedGmailCategory) ||
+          (Array.isArray(entry.labelNames) && entry.labelNames.length > 0);
+      }
+      if (filter === 'skipped') return entry.event === 'message_skipped' || entry.event === 'post_ai_aborted' || Boolean(entry.skipReason);
+      if (filter === 'category_issues') {
+        return Boolean(entry.categoryVerifyStatus && entry.categoryVerifyStatus !== 'verified');
+      }
       return true;
     }).slice(0, 25);
 
@@ -503,6 +514,7 @@ var SettingsUI = (function () {
       .addItem(t('logsFilterErrors'), 'errors', filter === 'errors')
       .addItem(t('logsFilterClassified'), 'classified', filter === 'classified')
       .addItem(t('logsFilterSkipped'), 'skipped', filter === 'skipped')
+      .addItem(lang === 'en' ? 'Category Unverified / Retry' : '分类未验证 / 待重试', 'category_issues', filter === 'category_issues')
       .setOnChangeAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER).setFunctionName('onLogsFilterChange'));
 
     var filterSection = CardService.newCardSection();
@@ -538,6 +550,7 @@ var SettingsUI = (function () {
         }
 
         var meta = UITheme.formatRelativePast(entry.ts, lang) + ' · ' + entry.level +
+          (entry.categoryVerifyStatus ? ' · tab:' + entry.categoryVerifyStatus : '') +
           (entry.tokens !== null ? ' · ' + UITheme.formatNumber(entry.tokens) + ' tok' : '') +
           (entry.durationMs ? ' · ' + entry.durationMs + 'ms' : '');
 

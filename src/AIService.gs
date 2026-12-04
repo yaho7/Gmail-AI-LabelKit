@@ -265,11 +265,28 @@ var AIService = (function () {
       muteHttpExceptions: true
     };
 
+    // Re-check daily token/call budget right before issuing HTTP call (covers retries, JSON-mode fallback, backup failover)
+    if (!opts.skipBudgetCheck && typeof UsageManager !== 'undefined' && UsageManager.isDailyTokenBudgetExceeded && UsageManager.isDailyTokenBudgetExceeded()) {
+      return {
+        ok: false,
+        error: {
+          code: 'token_budget_exceeded',
+          retryable: false,
+          statusCode: 0,
+          message: '已达到今日 Token 或调用次数预算上限 / Daily token or API call budget reached.'
+        },
+        durationMs: 0
+      };
+    }
+
     var started = Date.now();
     var resp;
     try {
       resp = UrlFetchApp.fetch(url, fetchOpts);
     } catch (netErr) {
+      if (typeof UsageManager !== 'undefined' && UsageManager.recordHttpRequest) {
+        UsageManager.recordHttpRequest(false);
+      }
       return {
         ok: false,
         error: classifyFetchException(netErr),
@@ -279,12 +296,16 @@ var AIService = (function () {
 
     var statusCode = resp.getResponseCode();
     var respText = resp.getContentText();
+    var isHttpOk = statusCode >= 200 && statusCode < 300;
+    if (typeof UsageManager !== 'undefined' && UsageManager.recordHttpRequest) {
+      UsageManager.recordHttpRequest(isHttpOk);
+    }
 
     if (useJsonMode && isJsonModeUnsupportedError(statusCode, respText)) {
       return executeSingleRequest(endpointConfig, apiKey, messages, Object.assign({}, opts, { disableJsonMode: true }));
     }
 
-    if (statusCode < 200 || statusCode >= 300) {
+    if (!isHttpOk) {
       return {
         ok: false,
         error: classifyHttpError(statusCode, respText),
@@ -319,12 +340,18 @@ var AIService = (function () {
       }
     }
 
+    var parsedUsage = parseUsage(parsed);
+    if (parsedUsage && parsedUsage.source === 'unknown') {
+      var payloadChars = (fetchOpts.payload ? fetchOpts.payload.length : 0) + (content ? content.length : 0);
+      parsedUsage.estimatedFallbackTokens = Math.max(250, Math.ceil(payloadChars / 3));
+    }
+
     return {
       ok: true,
       statusCode: statusCode,
       content: content,
       finishReason: finishReason,
-      usage: parseUsage(parsed),
+      usage: parsedUsage,
       usedJsonMode: useJsonMode,
       model: parsed.model || model,
       durationMs: Date.now() - started
@@ -349,11 +376,15 @@ var AIService = (function () {
       return primaryResult;
     }
 
-    // Backup API failover ONLY when explicitly enabled & authorized & host-bound
+    // Backup API failover ONLY when explicitly enabled, authorized, consent-host bound, & key-host bound
+    var backupHost = cfg.backupApi && cfg.backupApi.baseUrl ? Security.safeExtractHost(cfg.backupApi.baseUrl) : '';
+    var backupConsentedHost = cfg.backupApi && cfg.backupApi.consentedHost ? String(cfg.backupApi.consentedHost).trim().toLowerCase() : '';
+    var backupConsentValid = Boolean(backupHost && backupConsentedHost && backupConsentedHost === backupHost);
     var allowBackup = !(options && options.noBackup) &&
       cfg.backupApi &&
       cfg.backupApi.enabled === true &&
       cfg.backupApi.authorizedByUser === true &&
+      backupConsentValid &&
       cfg.backupApi.baseUrl &&
       cfg.backupApi.model &&
       Security.hasBackupApiKey() &&
@@ -371,6 +402,14 @@ var AIService = (function () {
         backupResult.usedBackup = true;
         ConfigManager.recordApiHealth(true, '');
         return backupResult;
+      }
+      // Preserve BOTH primary & backup failure details so backup key/model/quota issues are never hidden!
+      primaryResult.backupError = backupResult.error || { code: 'backup_api_error', message: 'Backup API failed' };
+      if (primaryResult.error && backupResult.error && backupResult.error.message) {
+        primaryResult.error = Object.assign({}, primaryResult.error, {
+          backupCode: backupResult.error.code || 'backup_api_error',
+          message: primaryResult.error.message + ' | 备用 API 失败 / Backup failed: ' + backupResult.error.message
+        });
       }
     }
 
@@ -396,7 +435,8 @@ var AIService = (function () {
     var result = executeSingleRequest(targetApi, key, testMessages, {
       maxTokens: 256,
       isBackup: isBackup,
-      skipHostBindingCheck: hasExplicitKey
+      skipHostBindingCheck: hasExplicitKey,
+      skipBudgetCheck: true
     });
     if (!result.ok) {
       if (!isBackup) {
@@ -407,6 +447,25 @@ var AIService = (function () {
         code: result.error.code,
         statusCode: result.error.statusCode,
         message: result.error.message,
+        durationMs: result.durationMs
+      };
+    }
+
+    // Strict verification: HTTP 200 with empty content or non-JSON garbage must NOT pass connection test!
+    var trimmedContent = String(result.content || '').trim();
+    var parsedTestObj = extractJsonFromText(trimmedContent);
+    if (!trimmedContent || !parsedTestObj) {
+      var badOutputMsg = !trimmedContent
+        ? 'API 返回 HTTP 200 但模型输出为空，请检查模型名称或配额 / HTTP 200 but empty model output.'
+        : 'API 返回 HTTP 200 但未输出有效 JSON，请检查接口兼容性 / HTTP 200 but non-JSON model output.';
+      if (!isBackup) {
+        ConfigManager.recordApiHealth(false, 'invalid_test_output');
+      }
+      return {
+        ok: false,
+        code: 'invalid_test_output',
+        statusCode: result.statusCode || 200,
+        message: badOutputMsg,
         durationMs: result.durationMs
       };
     }

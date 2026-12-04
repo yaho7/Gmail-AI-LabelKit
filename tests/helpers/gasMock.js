@@ -157,6 +157,15 @@ function createGasEnv(options = {}) {
           throw new Error('Property value exceeds 9KB limit: ' + k);
         }
         userPropsStore[k] = s;
+        if (state.maxTotalStorageBytes) {
+          let total = 0;
+          for (const [pk, pv] of Object.entries(userPropsStore)) {
+            total += Buffer.byteLength(pk, 'utf8') + Buffer.byteLength(String(pv), 'utf8');
+          }
+          if (total > state.maxTotalStorageBytes) {
+            throw new Error('Total UserProperties storage exceeds limit: ' + total);
+          }
+        }
       },
       setProperties: (map, deleteAllOthers) => {
         if (deleteAllOthers) {
@@ -168,6 +177,15 @@ function createGasEnv(options = {}) {
             throw new Error('Property value exceeds 9KB limit: ' + k);
           }
           userPropsStore[k] = s;
+        }
+        if (state.maxTotalStorageBytes) {
+          let total = 0;
+          for (const [pk, pv] of Object.entries(userPropsStore)) {
+            total += Buffer.byteLength(pk, 'utf8') + Buffer.byteLength(String(pv), 'utf8');
+          }
+          if (total > state.maxTotalStorageBytes) {
+            throw new Error('Total UserProperties storage exceeds limit: ' + total);
+          }
         }
       },
       deleteProperty: (k) => { delete userPropsStore[k]; },
@@ -209,6 +227,9 @@ function createGasEnv(options = {}) {
             rec.intervalHours = n;
             return {
               create: () => {
+                if (state.triggerCreateError) {
+                  throw new Error(state.triggerCreateError);
+                }
                 triggers.push(rec);
                 return rec;
               }
@@ -289,7 +310,10 @@ function createGasEnv(options = {}) {
             resultSizeEstimate: ids.length
           };
         },
-        get: (_userId, id) => {
+        get: (_userId, id, params) => {
+          if (state.messagesGetHandler) {
+            return state.messagesGetHandler(id, params);
+          }
           const msg = state.messages[id];
           if (!msg) throw new Error('Message not found: ' + id);
           return JSON.parse(JSON.stringify(msg));

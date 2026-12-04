@@ -251,10 +251,16 @@ var Classifier = (function () {
     }
 
     // 1. Local sensitive content detection & redaction (ZERO third-party AI upload!)
+    // Inspects raw pre-cleaned/pre-truncated body AND threadContext so truncation/cleaning cannot mask sensitive emails.
     var sensitive = Security.analyzeAndRedactSensitiveContent(
       preparedEmail.subject,
       preparedEmail.body,
-      preparedEmail.from
+      preparedEmail.from,
+      {
+        rawBody: preparedEmail.rawBodyForSensitiveCheck || '',
+        threadContext: preparedEmail.threadContext || '',
+        attachmentNames: preparedEmail.attachmentNames || []
+      }
     );
 
     if (config.sensitiveEmailExclusion !== false && sensitive.isDeterministicSensitive) {
@@ -311,16 +317,25 @@ var Classifier = (function () {
       };
     }
 
-    // 3. Explicit user consent gate BEFORE sending any email data to third-party AI!
-    if (!config.aiDataConsent || config.aiDataConsent.accepted !== true) {
+    // 3. Explicit user consent gate bound strictly to the active provider host BEFORE sending any email data!
+    var currentHost = Security.safeExtractHost(config && config.api ? config.api.baseUrl : '');
+    var consentedHost = (config && config.aiDataConsent && config.aiDataConsent.consentedHost)
+      ? String(config.aiDataConsent.consentedHost).trim().toLowerCase()
+      : '';
+    if (!config.aiDataConsent || config.aiDataConsent.accepted !== true || !currentHost || consentedHost !== currentHost) {
+      var hostMismatchMsg = (config.aiDataConsent && config.aiDataConsent.accepted === true && currentHost && consentedHost !== currentHost)
+        ? (isEn
+          ? 'AI provider domain changed (' + currentHost + '); please re-authorize data consent in Settings / Privacy before uploading emails.'
+          : 'AI 服务商域名已变更为 ' + currentHost + '，请先在隐私与安全设置中重新确认授权。')
+        : (isEn
+          ? 'Please authorize sending preprocessed email content to your configured AI provider first.'
+          : '请先在引导或隐私设置中明确授权将精简邮件发送至您自行配置的第三方 AI 服务商。');
       return {
         ok: false,
         retryable: false,
         error: {
           code: 'consent_required',
-          message: isEn
-            ? 'Please authorize sending preprocessed email content to your configured AI provider first.'
-            : '请先在引导或隐私设置中明确授权将精简邮件发送至您自行配置的第三方 AI 服务商。'
+          message: hostMismatchMsg
         },
         durationMs: Date.now() - started
       };
@@ -339,15 +354,22 @@ var Classifier = (function () {
       };
     }
 
-    // 5. Prepare redacted stateless email payload
+    // 5. Prepare fully redacted stateless email payload + final pre-send payload sweep
     var redactedEmail = Object.assign({}, preparedEmail, {
       subject: sensitive.redactedSubject,
-      body: sensitive.redactedBody
+      body: sensitive.redactedBody,
+      threadContext: sensitive.redactedThreadContext !== undefined ? sensitive.redactedThreadContext : (preparedEmail.threadContext || ''),
+      attachmentNames: Array.isArray(sensitive.redactedAttachmentNames) ? sensitive.redactedAttachmentNames : (preparedEmail.attachmentNames || [])
     });
+
+    var userPrompt = buildUserPrompt(redactedEmail, enabledLabels);
+    if (Security.redactOutgoingPayloadText) {
+      userPrompt = Security.redactOutgoingPayloadText(userPrompt);
+    }
 
     var messages = [
       { role: 'system', content: buildSystemPrompt(config) },
-      { role: 'user', content: buildUserPrompt(redactedEmail, enabledLabels) }
+      { role: 'user', content: userPrompt }
     ];
 
     var aiResp = AIService.callChatCompletions(messages);
@@ -360,18 +382,19 @@ var Classifier = (function () {
       };
     }
 
-    UsageManager.recordApiUsage(aiResp.usage);
+    UsageManager.recordApiUsage(aiResp.usage, userPrompt.length + (aiResp.content ? aiResp.content.length : 0));
 
     var parsed = AIService.extractJsonFromText(aiResp.content);
 
     // One-shot automatic retry when a thinking/reasoning model hit max_tokens (finish_reason=length)
-    if (!parsed && aiResp.finishReason === 'length') {
+    // Re-checks daily token/call budget BEFORE launching the 4096-token retry!
+    if (!parsed && aiResp.finishReason === 'length' && !UsageManager.isDailyTokenBudgetExceeded()) {
       var retryMessages = messages.concat([
         { role: 'user', content: '请不要输出冗长思考过程，直接输出一个合法 JSON 对象。' }
       ]);
       var retryResp = AIService.callChatCompletions(retryMessages, { maxTokens: 4096 });
       if (retryResp.ok) {
-        UsageManager.recordApiUsage(retryResp.usage);
+        UsageManager.recordApiUsage(retryResp.usage, userPrompt.length + (retryResp.content ? retryResp.content.length : 0));
         aiResp = retryResp;
         parsed = AIService.extractJsonFromText(retryResp.content);
       }
@@ -379,22 +402,37 @@ var Classifier = (function () {
 
     var validated = validateModelOutput(parsed, enabledLabels, config.allowMultiLabel !== false);
 
-    // Provide actionable sanitized diagnostic reason if model output was still not valid JSON
+    // Distinguish malformed/truncated/empty AI output from genuine semantic "uncertain":
+    // Return retryable error so automation retries or moves to failed queue instead of marking processed!
     if (!parsed && validated.parseError === 'model_output_not_json_object') {
       var rawSnippet = AppLogger.sanitizeText(String(aiResp.content || '').replace(/\s+/g, ' ').trim(), 60);
+      var malformedReason;
       if (aiResp.finishReason === 'length') {
-        validated.result.reason = isEn
+        malformedReason = isEn
           ? 'Model output truncated by token limit (finish_reason=length)'
           : '模型输出因长度上限被截断（finish_reason=length）';
       } else if (!rawSnippet) {
-        validated.result.reason = isEn
+        malformedReason = isEn
           ? 'Model returned empty content (finish_reason=' + (aiResp.finishReason || 'unknown') + ')'
           : '模型返回内容为空（finish_reason=' + (aiResp.finishReason || 'unknown') + '）';
       } else {
-        validated.result.reason = isEn
+        malformedReason = isEn
           ? 'Non-JSON model output: ' + rawSnippet
           : '模型返回非合法 JSON（片段：' + rawSnippet + '）';
       }
+      return {
+        ok: false,
+        retryable: true,
+        error: {
+          code: 'malformed_ai_output',
+          retryable: true,
+          statusCode: aiResp.statusCode || 200,
+          message: malformedReason
+        },
+        usage: aiResp.usage,
+        usedBackup: Boolean(aiResp.usedBackup),
+        durationMs: Date.now() - started
+      };
     }
 
     if (preparedEmail.wasTruncated && validated.result.label_ids.length === 0) {

@@ -14,9 +14,22 @@ var AppLogger = (function () {
     s = s.replace(/\bsk-(?:or-v1-)?[A-Za-z0-9_\-]{8,}\b/g, 'sk-[REDACTED]');
     s = s.replace(/\bgsk_[A-Za-z0-9_\-]{8,}\b/g, 'gsk_[REDACTED]');
     s = s.replace(/\bAIza[A-Za-z0-9_\-]{12,}\b/g, 'AIza[REDACTED]');
-    s = s.replace(/\bghp_[A-Za-z0-9]{12,}\b/g, 'ghp_[REDACTED]');
-    s = s.replace(/(x-api-key|api[_-]?key|access[_-]?token|authorization|token)(\s*[:=]\s*)[^\s&"',;)}\]]+/gi, '$1$2[REDACTED]');
+    s = s.replace(/\bgh[po]_[A-Za-z0-9]{12,}\b/g, 'ghp_[REDACTED]');
+    s = s.replace(/\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b/g, '[REDACTED_JWT]');
+    s = s.replace(/(x-api-key|api[_-]?key|access[_-]?token|authorization|token|password|secret|sig|signature)(\s*[:=]\s*)[^\s&"',;)}\]]+/gi, '$1$2[REDACTED]');
+    s = s.replace(/\b(?:\d{4}[-\s]?){3}\d{4}\b/g, '[REDACTED_CARD]');
+    s = s.replace(/((?:验证码|校验码|动态码|安全码|verification code|security code|passcode|otp|code|口令)[^0-9A-Za-z]{0,12})\b[A-Z0-9]{4,8}\b/gi, '$1[REDACTED_CODE]');
     return s.slice(0, maxLen || 240);
+  }
+
+  function sanitizeReasonText(str, maxLen) {
+    if (!str) return '';
+    var s = sanitizeText(str, (maxLen || 120) * 2);
+    // Strip URLs, email addresses, and long numeric IDs/account numbers from free-text AI reasons
+    s = s.replace(/https?:\/\/[^\s<>")]+/gi, '[URL]');
+    s = s.replace(/\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b/g, '[EMAIL]');
+    s = s.replace(/\b\d{10,}\b/g, '[ID]');
+    return s.slice(0, maxLen || 120);
   }
 
   function readLogsRaw() {
@@ -55,12 +68,13 @@ var AppLogger = (function () {
       outcome: sanitizeText(entry.outcome || '', 60),
       targetGmailCategory: entry.targetGmailCategory ? String(entry.targetGmailCategory) : '',
       appliedGmailCategory: entry.appliedGmailCategory ? String(entry.appliedGmailCategory) : '',
+      actualGmailCategories: Array.isArray(entry.actualGmailCategories) ? entry.actualGmailCategories.slice(0, 6) : [],
       categoryVerifyStatus: entry.categoryVerifyStatus ? sanitizeText(entry.categoryVerifyStatus, 32) : '',
       gmailCategoryNote: entry.gmailCategoryNote ? sanitizeText(entry.gmailCategoryNote, 60) : '',
       protectionReasons: Array.isArray(entry.protectionReasons) ? entry.protectionReasons.slice(0, 5) : [],
       labelNames: Array.isArray(entry.labelNames) ? entry.labelNames.slice(0, 8) : [],
       skipReason: sanitizeText(entry.skipReason || '', 80),
-      reason: sanitizeText(entry.reason || '', 120),
+      reason: sanitizeReasonText(entry.reason || '', 120),
       requiresAction: Boolean(entry.requiresAction),
       requiresReply: Boolean(entry.requiresReply),
       apiStatus: entry.apiStatus ? String(entry.apiStatus) : '',

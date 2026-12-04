@@ -404,15 +404,19 @@ var HomeUI = (function () {
 
     // Show live manualResult OR latest stored classification summary (without calling AI!)
     if (manualResult) {
-      builder.addSection(buildClassificationResultSection(manualResult, lang, true, cfg));
+      builder.addSection(buildClassificationResultSection(manualResult, lang, true, cfg, messageId));
     } else if (latestLog) {
       var storedSummary = {
         status: 'classified',
+        messageId: messageId,
         dryRun: latestLog.dryRun,
         ts: latestLog.ts,
         matchedLabelNames: latestLog.labelNames || [],
         appliedLevel: (latestLog.outcome || 'label_only').replace(/^dry_run:/, ''),
+        targetGmailCategory: latestLog.targetGmailCategory || '',
         appliedGmailCategory: latestLog.appliedGmailCategory || '',
+        actualGmailCategories: Array.isArray(latestLog.actualGmailCategories) ? latestLog.actualGmailCategories : [],
+        categoryVerifyStatus: latestLog.categoryVerifyStatus || '',
         gmailCategoryNote: latestLog.gmailCategoryNote || '',
         classification: {
           reason: latestLog.reason || '',
@@ -421,7 +425,7 @@ var HomeUI = (function () {
         },
         protectionReasons: Array.isArray(latestLog.protectionReasons) ? latestLog.protectionReasons : []
       };
-      builder.addSection(buildClassificationResultSection(storedSummary, lang, false, cfg));
+      builder.addSection(buildClassificationResultSection(storedSummary, lang, false, cfg, messageId));
     }
 
     var primaryLabel = (alreadyAiClassified || (manualResult && !manualResult.dryRun)) ? t('btnReanalyze') : t('btnClassifyNow');
@@ -441,7 +445,7 @@ var HomeUI = (function () {
     return builder.setFixedFooter(footer).build();
   }
 
-  function buildClassificationResultSection(result, lang, isLive, cfg) {
+  function buildClassificationResultSection(result, lang, isLive, cfg, messageId) {
     var t = function (k, v) { return I18n.t(k, lang, v); };
     var headerText = isLive ? t('manualResultTitle') : t('ctxLatestResult');
     if (!isLive && result.ts) {
@@ -532,6 +536,51 @@ var HomeUI = (function () {
           return I18n.formatGmailCategoryPlainName(cid.trim(), lang) || cid.trim();
         }).filter(Boolean).join(' / ');
         sec.addWidget(UITheme.noticeBanner('warning', t('gmailCatNoteUnchangedByGmail', { actual: actualNames || rawActual })));
+      } else if (result.gmailCategoryNote === 'verify_read_error') {
+        sec.addWidget(UITheme.noticeBanner('warning', t('gmailCatNoteVerifyReadError')));
+      }
+    }
+
+    // Category verification diagnostics + 0-Token resync repair button when unverified or queued for retry
+    var msgIdForRepair = messageId || result.messageId || '';
+    var pendingCatRetry = msgIdForRepair ? StateManager.hasPendingCategoryRetry(msgIdForRepair) : false;
+    var targetCatId = result.targetGmailCategory || '';
+    var verifyStatus = result.categoryVerifyStatus || '';
+    if (targetCatId && (verifyStatus || pendingCatRetry)) {
+      var targetCatPlain = I18n.formatGmailCategoryPlainName(targetCatId, lang) || targetCatId;
+      var verifyText = '';
+      var verifyColor = UITheme.COLORS.MUTED;
+      if (verifyStatus === 'verified' && !pendingCatRetry) {
+        verifyText = t('gmailCatVerifyVerified', { cat: targetCatPlain });
+        verifyColor = UITheme.COLORS.SUCCESS;
+      } else if (verifyStatus === 'read_error') {
+        verifyText = t('gmailCatVerifyReadError', { cat: targetCatPlain });
+        verifyColor = UITheme.COLORS.WARNING;
+      } else if (verifyStatus === 'write_error') {
+        verifyText = t('gmailCatVerifyWriteError', { cat: targetCatPlain });
+        verifyColor = UITheme.COLORS.WARNING;
+      } else if (verifyStatus === 'mismatch') {
+        verifyText = t('gmailCatVerifyMismatch', { cat: targetCatPlain });
+        verifyColor = UITheme.COLORS.WARNING;
+      } else if (pendingCatRetry) {
+        verifyText = t('gmailCatVerifyRetryPending', { cat: targetCatPlain });
+        verifyColor = UITheme.COLORS.WARNING;
+      }
+      if (verifyText) {
+        sec.addWidget(CardService.newDecoratedText()
+          .setTopLabel(t('gmailCatVerifyLabel'))
+          .setText(UITheme.colorText(verifyText, verifyColor, true))
+          .setWrapText(true));
+      }
+      if (msgIdForRepair && (pendingCatRetry || (verifyStatus && verifyStatus !== 'verified'))) {
+        sec.addWidget(CardService.newTextButton()
+          .setText(t('btnResyncCategoryZeroToken'))
+          .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER)
+            .setFunctionName('onResyncSingleMessageCategoryAction')
+            .setParameters({
+              messageId: String(msgIdForRepair),
+              targetCategory: String(targetCatId)
+            })));
       }
     }
 

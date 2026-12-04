@@ -28,6 +28,9 @@ var UsageManager = (function () {
       aiClassified: 0,
       localSensitiveClassified: 0,
       apiCalls: 0,
+      httpRequests: 0,
+      httpSuccess: 0,
+      httpErrors: 0,
       promptTokens: 0,
       completionTokens: 0,
       totalTokens: 0,
@@ -67,8 +70,9 @@ var UsageManager = (function () {
 
     var numericFields = [
       'newEmails', 'skippedNative', 'skippedOther', 'aiClassified',
-      'localSensitiveClassified', 'apiCalls', 'promptTokens', 'completionTokens',
-      'totalTokens', 'estimatedTokens', 'unknownUsageCalls', 'errors', 'runtimeMs'
+      'localSensitiveClassified', 'apiCalls', 'httpRequests', 'httpSuccess', 'httpErrors',
+      'promptTokens', 'completionTokens', 'totalTokens', 'estimatedTokens',
+      'unknownUsageCalls', 'errors', 'runtimeMs'
     ];
 
     for (var i = 0; i < numericFields.length; i++) {
@@ -83,9 +87,18 @@ var UsageManager = (function () {
     return rec;
   }
 
-  function recordApiUsage(usageInfo) {
+  function recordHttpRequest(ok) {
+    return recordEvent({
+      httpRequests: 1,
+      httpSuccess: ok ? 1 : 0,
+      httpErrors: ok ? 0 : 1
+    });
+  }
+
+  function recordApiUsage(usageInfo, fallbackChars) {
+    var conservativeEst = Math.max(250, Math.ceil((fallbackChars || 0) / 3));
     if (!usageInfo) {
-      return recordEvent({ apiCalls: 1, unknownUsageCalls: 1 });
+      return recordEvent({ apiCalls: 1, unknownUsageCalls: 1, estimatedTokens: conservativeEst });
     }
     if (usageInfo.source === 'exact') {
       return recordEvent({
@@ -98,10 +111,14 @@ var UsageManager = (function () {
     if (usageInfo.source === 'estimated') {
       return recordEvent({
         apiCalls: 1,
-        estimatedTokens: usageInfo.estimatedTokens || 0
+        estimatedTokens: usageInfo.estimatedTokens || conservativeEst
       });
     }
-    return recordEvent({ apiCalls: 1, unknownUsageCalls: 1 });
+    // Provider omitted usage: track unknownUsageCalls AND add conservative estimatedTokens so dailyTokenBudget still enforces!
+    var estTok = (typeof usageInfo.estimatedFallbackTokens === 'number' && usageInfo.estimatedFallbackTokens > 0)
+      ? usageInfo.estimatedFallbackTokens
+      : conservativeEst;
+    return recordEvent({ apiCalls: 1, unknownUsageCalls: 1, estimatedTokens: estTok });
   }
 
   function getTodayStats() {
@@ -132,6 +149,9 @@ var UsageManager = (function () {
       totals.aiClassified += d.aiClassified || 0;
       totals.localSensitiveClassified += d.localSensitiveClassified || 0;
       totals.apiCalls += d.apiCalls || 0;
+      totals.httpRequests += d.httpRequests || 0;
+      totals.httpSuccess += d.httpSuccess || 0;
+      totals.httpErrors += d.httpErrors || 0;
       totals.promptTokens += d.promptTokens || 0;
       totals.completionTokens += d.completionTokens || 0;
       totals.totalTokens += d.totalTokens || 0;
@@ -159,11 +179,18 @@ var UsageManager = (function () {
 
   function isDailyTokenBudgetExceeded() {
     var cfg = ConfigManager.getConfig();
-    var budget = cfg.dailyTokenBudget || 0;
-    if (budget <= 0) return false;
     var today = getDayRecord();
-    var used = (today.totalTokens || 0) + (today.estimatedTokens || 0);
-    return used >= budget;
+    var budget = cfg.dailyTokenBudget || 0;
+    if (budget > 0) {
+      var used = (today.totalTokens || 0) + (today.estimatedTokens || 0);
+      if (used >= budget) return true;
+    }
+    var callLimit = cfg.dailyApiCallLimit || 0;
+    if (callLimit > 0) {
+      var callsUsed = Math.max(today.httpRequests || 0, today.apiCalls || 0);
+      if (callsUsed >= callLimit) return true;
+    }
+    return false;
   }
 
   return {
@@ -171,6 +198,7 @@ var UsageManager = (function () {
     getTodayStats: getTodayStats,
     getCumulativeStats: getCumulativeStats,
     recordEvent: recordEvent,
+    recordHttpRequest: recordHttpRequest,
     recordApiUsage: recordApiUsage,
     isNearDailyRuntimeLimit: isNearDailyRuntimeLimit,
     isDailyTokenBudgetExceeded: isDailyTokenBudgetExceeded

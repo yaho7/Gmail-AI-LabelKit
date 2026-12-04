@@ -827,7 +827,9 @@ var LabelManager = (function () {
    * - Discovers newly created user labels in Gmail (added as disabled until user enables).
    * - Safely disables labels that were deleted from Gmail.
    */
-  function syncLabelsWithGmail() {
+  function syncLabelsWithGmail(options) {
+    var opts = options || {};
+    var readOnly = Boolean(opts.readOnly);
     var started = Date.now();
     var cfg = ConfigManager.getConfig();
     var ctx = buildLabelContext(cfg);
@@ -838,6 +840,7 @@ var LabelManager = (function () {
     var colorSyncedCount = 0;
     var missingCount = 0;
     var addedCount = 0;
+    var syncErrors = 0;
 
     for (var i = 0; i < configured.length; i++) {
       var entry = Object.assign({}, configured[i]);
@@ -861,9 +864,9 @@ var LabelManager = (function () {
           }
         }
 
-        // Upgrade plain-text built-in default label names when labelIconsEnabled is ON
+        // Upgrade plain-text built-in default label names when labelIconsEnabled is ON (skipped in readOnly sync)
         var syncDef = entry.isDefault ? getTaxonomyByKey(entry.key) : null;
-        if (syncDef && cfg.labelIconsEnabled !== false) {
+        if (!readOnly && syncDef && cfg.labelIconsEnabled !== false) {
           var withIconName = maybeUpgradePlainDefaultLabelIcon(entry.gmailLabelId, entry.name, syncDef);
           if (withIconName !== entry.name) {
             entry.name = withIconName;
@@ -877,8 +880,8 @@ var LabelManager = (function () {
             var fullLbl = GmailService.getLabel(entry.gmailLabelId);
             var nextBg = (fullLbl && fullLbl.color && fullLbl.color.backgroundColor) ? String(fullLbl.color.backgroundColor) : '';
             var nextText = (fullLbl && fullLbl.color && fullLbl.color.textColor) ? String(fullLbl.color.textColor) : '';
-            // Auto-assign a default Gmail color to uncolored active/default labels (unless user explicitly chose none)
-            if (!nextBg && !entry.colorExplicitNone && (entry.enabled || entry.isDefault)) {
+            // Auto-assign a default Gmail color to uncolored active/default labels (skipped in readOnly sync or when colorExplicitNone)
+            if (!readOnly && !nextBg && !entry.colorExplicitNone && (entry.enabled || entry.isDefault)) {
               var autoPreset = pickDefaultColorPreset(entry, updated);
               if (autoPreset && autoPreset.backgroundColor && autoPreset.textColor) {
                 GmailService.updateLabelColor(entry.gmailLabelId, {
@@ -895,7 +898,7 @@ var LabelManager = (function () {
               colorSyncedCount++;
             }
           } catch (getErr) {
-            // Keep existing cached color if transient fetch error occurs
+            syncErrors++;
           }
         }
         updated.push(entry);

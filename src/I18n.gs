@@ -85,6 +85,16 @@ var I18n = (function () {
       gmailCatNoteMixedLabels: '邮件同时命中多个分类标签，保守保留在「主要」',
       gmailCatNoteTabDisabled: '未勾选开启「{cat}」页签，已保留在「主要」',
       gmailCatNoteUnchangedByGmail: 'Gmail 服务端未变更该邮件的原生分类（当前实际标记：{actual}），可能受星标/过滤器或 Gmail 内置规则限制',
+      gmailCatNoteVerifyReadError: 'Gmail 分类验证读取失败，已加入 0 Token 重试队列',
+      gmailCatVerifyLabel: 'Gmail 分类验证',
+      gmailCatVerifyVerified: '已验证 → {cat}',
+      gmailCatVerifyMismatch: '未生效（目标：{cat}，已入重试队列）',
+      gmailCatVerifyReadError: '读取验证失败（目标：{cat}，已入重试队列）',
+      gmailCatVerifyWriteError: '写入失败（目标：{cat}，已入重试队列）',
+      gmailCatVerifyRetryPending: '等待 0 Token 重试（目标：{cat}）',
+      btnResyncCategoryZeroToken: '重新同步分类（0 Token）',
+      resyncCatSuccessMsg: '已验证移入 Gmail「{cat}」页签（0 Token）',
+      resyncCatFailMsg: '分类同步未生效（状态：{status}），已保留在重试队列',
       syncGmailCatUnchangedSuffix: '，另有 {n} 封被 Gmail 服务端保留在原分类',
       ctxLiveGmailTabLabel: 'Gmail 实际分类：{tabs}',
       // Onboarding (3 steps)
@@ -420,6 +430,16 @@ var I18n = (function () {
       gmailCatNoteMixedLabels: 'Matched multiple labels; kept conservatively in Primary',
       gmailCatNoteTabDisabled: '{cat} tab is unchecked in settings; kept in Primary',
       gmailCatNoteUnchangedByGmail: 'Gmail server kept this email in its original tab (current server labels: {actual})',
+      gmailCatNoteVerifyReadError: 'Gmail category verification read failed; queued for 0-token retry',
+      gmailCatVerifyLabel: 'Gmail Tab Verification',
+      gmailCatVerifyVerified: 'Verified → {cat}',
+      gmailCatVerifyMismatch: 'Mismatch (target: {cat}, queued for retry)',
+      gmailCatVerifyReadError: 'Read error (target: {cat}, queued for retry)',
+      gmailCatVerifyWriteError: 'Write error (target: {cat}, queued for retry)',
+      gmailCatVerifyRetryPending: 'Pending 0-token retry (target: {cat})',
+      btnResyncCategoryZeroToken: 'Resync Tab (0 Token)',
+      resyncCatSuccessMsg: 'Verified in Gmail {cat} tab (0 Token)',
+      resyncCatFailMsg: 'Category resync unverified (status: {status}); kept in retry queue',
       syncGmailCatUnchangedSuffix: ', {n} kept in original tab by Gmail server',
       ctxLiveGmailTabLabel: 'Gmail tab: {tabs}',
       // Onboarding (3 steps)
@@ -799,7 +819,12 @@ var I18n = (function () {
       unknown_label_id_dropped: '含无效标签',
       force_label_only: '强制仅标标签',
       batch_mode_label_only: '批量模式',
-      no_matched_labels: '未命中标签'
+      no_matched_labels: '未命中标签',
+      thread_sibling_ai_skip: '同会话含 AI/Skip',
+      thread_sibling_excluded_label: '同会话含排除标签',
+      thread_sibling_excluded_sender: '同会话含排除发件人',
+      thread_sibling_protected_label: '同会话含受保护标签',
+      thread_sibling_category_conflict: '同会话分类冲突'
     };
     var mapEn = {
       requires_action: 'action needed',
@@ -815,7 +840,12 @@ var I18n = (function () {
       unknown_label_id_dropped: 'unknown label dropped',
       force_label_only: 'forced label-only',
       batch_mode_label_only: 'batch mode',
-      no_matched_labels: 'no matched label'
+      no_matched_labels: 'no matched label',
+      thread_sibling_ai_skip: 'sibling has AI/Skip',
+      thread_sibling_excluded_label: 'sibling has excluded label',
+      thread_sibling_excluded_sender: 'sibling has excluded sender',
+      thread_sibling_protected_label: 'sibling has protected label',
+      thread_sibling_category_conflict: 'sibling tab conflict'
     };
     var dict = isEn ? mapEn : mapZh;
     var out = [];

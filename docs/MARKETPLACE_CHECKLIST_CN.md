@@ -8,12 +8,12 @@
 
 - [x] 单项目纯原生 Google Workspace Add-on 架构（无独立 Worker、无外部服务器、无跨项目桥接）。
 - [x] 多用户隔离：`PropertiesService.getUserProperties()` + `LockService.getUserLock()`。
-- [x] `src/appsscript.json` 已声明最小 6 项 OAuth Scopes、Gmail API v1 高级服务、`useLocaleFromApp: true` 及 14 家主流服务商的 `urlFetchWhitelist`。
+- [x] `src/appsscript.json` 已声明最小 6 项 OAuth Scopes、Gmail API v1 高级服务、`useLocaleFromApp: true` 及 43 个主流服务商官方 HTTPS `urlFetchWhitelist`。
 - [x] 独立品牌 Logo（`assets/logo.svg` / `assets/logo.png`，主色 `#2563EB`，无 Google 官方品牌混淆元素）。
-- [x] 首次发送邮件数据至第三方 AI 服务前的明确用户授权开关（`aiDataConsent`）。
-- [x] API Key 与服务商域名绑定 + `followRedirects: false` 阻止未验证重定向 + 日志脱敏。
-- [x] 完整停止自动分类、删除定时触发器、清除 API Key、重置配置及清除全部插件用户数据功能（危险操作带二次确认）。
-- [x] GitHub Actions CI 自动执行 manifest 校验与 32 项自动化测试。
+- [x] 首次发送邮件数据至第三方 AI 服务前的明确用户授权开关（`aiDataConsent` 严格绑定 `consentedHost`，备用 API 独立授权）。
+- [x] API Key 与服务商域名绑定 + `followRedirects: false` 阻止未验证重定向 + UTF-8 字节安全分片存储 + 全量发送前脱敏与日志脱敏。
+- [x] 完整停止自动分类、仅删除插件自身定时触发器、清除 API Key、重置配置及清除全部插件用户数据功能（危险操作带二次确认）。
+- [x] 本地自动化测试套件（`npm test`）覆盖核心规则、安全加固、UI 完整性、服务商白名单与审计回归验证。
 
 ---
 
@@ -24,7 +24,7 @@
 - [ ] **托管正式隐私政策与服务条款网页**：基于 [docs/PRIVACY_POLICY_DRAFT.md](PRIVACY_POLICY_DRAFT.md) 完善联系邮箱与域名后，发布到公开 HTTPS 页面（建议使用独立官网或 GitHub Pages），并填入 OAuth 同意屏幕。
 - [ ] **托管正式品牌 Logo**：确认 `src/appsscript.json` 中的 `logoUrl` 指向稳定、公网可访问的 HTTPS PNG 图标（推荐独立域名 CDN 或当前 GitHub 仓库已推送的 `assets/logo.png` 原始链接），另备 128×128 / 32×32 / 220×140 商店宣传图。
 - [ ] **OAuth App Verification（公开发布必需）**：
-  - `https://www.googleapis.com/auth/gmail.modify` 属于 Google **Restricted Scope（受限权限）**。
+  - `https://www.googleapis.com/auth/gmail.modify` 属于 Google **Restricted Scope（受限权限）**（该 Scope 本身支持读写/发信等操作，需在审核说明中准确区分 Scope 范围与插件实际行为：仅用于读取、标签管理、已读、归档与分类整理，从不调用发信、转发或永久删除接口）。
   - 准备权限说明文案与完整演示视频（英文旁白或字幕，清晰展示 OAuth 同意页、仅读取并添加标签、不删除/不发送邮件、隐私授权与清除数据流程）。
   - 明确声明遵守 **Google API Services User Data Policy（含 Limited Use Requirements）**。
 - [ ] **CASA Tier 2 安全评估（公开发布必需）**：

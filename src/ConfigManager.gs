@@ -177,6 +177,7 @@ var ConfigManager = (function () {
       sensitiveEmailExclusion: true,
       sensitiveLocalClassify: true,
       dailyTokenBudget: 0,
+      dailyApiCallLimit: 0,
       dailyRuntimeLimitSeconds: 4500, // 75 min safe ceiling for consumer Gmail 90 min/day quota
       autoDowngradeOnQuota: true,
       logRetentionDays: 14,
@@ -206,6 +207,8 @@ var ConfigManager = (function () {
       backupApi: {
         enabled: false,
         authorizedByUser: false,
+        consentedHost: '',
+        consentedAt: '',
         provider: 'custom',
         baseUrl: '',
         model: '',
@@ -228,7 +231,8 @@ var ConfigManager = (function () {
       merged.api.maxTokens = 2048;
     }
     merged.aiDataConsent = Object.assign({}, defaults.aiDataConsent, saved.aiDataConsent || {});
-    merged.apiHealth = Object.assign({}, defaults.apiHealth, saved.apiHealth || {});
+    var separateHealth = StateManager.getApiHealth ? StateManager.getApiHealth() : null;
+    merged.apiHealth = Object.assign({}, defaults.apiHealth, saved.apiHealth || {}, separateHealth || {});
     merged.backupApi = Object.assign({}, defaults.backupApi, saved.backupApi || {});
     merged.labels = Array.isArray(saved.labels) ? saved.labels.map(function (l) {
       if (l && typeof l === 'object' && (!l.gmailCategory) && !l.gmailCategoryExplicitNone) {
@@ -279,6 +283,7 @@ var ConfigManager = (function () {
     next.maxMessagesPerRun = clampInt(next.maxMessagesPerRun, 1, 50, 20);
     next.maxCompensationMessages = clampInt(next.maxCompensationMessages, 5, 100, 30);
     next.dailyTokenBudget = clampInt(next.dailyTokenBudget, 0, 100000000, 0);
+    next.dailyApiCallLimit = clampInt(next.dailyApiCallLimit, 0, 100000, 0);
     next.dailyRuntimeLimitSeconds = clampInt(next.dailyRuntimeLimitSeconds, 300, 21000, 4500);
     next.logRetentionDays = clampInt(next.logRetentionDays, 1, 90, 14);
     next.logMaxEntries = clampInt(next.logMaxEntries, 20, 400, 150);
@@ -333,6 +338,8 @@ var ConfigManager = (function () {
     next.backupApi.baseUrl = String(next.backupApi.baseUrl || '').trim();
     next.backupApi.model = String(next.backupApi.model || '').trim();
     next.backupApi.useJsonMode = Boolean(next.backupApi.useJsonMode);
+    next.backupApi.consentedHost = String(next.backupApi.consentedHost || '').trim().toLowerCase();
+    next.backupApi.consentedAt = String(next.backupApi.consentedAt || '').trim();
 
     next.customPrompt = String(next.customPrompt || '').trim().slice(0, 1000);
 
@@ -391,10 +398,15 @@ var ConfigManager = (function () {
   }
 
   function saveConfig(partialUpdate) {
-    var current = getConfig();
-    var normalized = validateAndNormalizeConfig(partialUpdate, current);
-    StateManager.writeChunkedJson(CONFIG_KEY, normalized);
-    return normalized;
+    return StateManager.withUserLock({}, function () {
+      var current = getConfig();
+      var normalized = validateAndNormalizeConfig(partialUpdate, current);
+      if (partialUpdate && partialUpdate.apiHealth && StateManager.setApiHealth) {
+        StateManager.setApiHealth(normalized.apiHealth);
+      }
+      StateManager.writeChunkedJson(CONFIG_KEY, normalized);
+      return normalized;
+    });
   }
 
   function stripSensitiveFields(obj) {
@@ -411,21 +423,142 @@ var ConfigManager = (function () {
     return clean;
   }
 
+  var SAFE_PORTABLE_TOP_KEYS = [
+    'language', 'checkIntervalHours', 'bufferSeconds', 'labelMode', 'labelNamingStyle',
+    'labelIconsEnabled', 'allowMultiLabel', 'skipAlreadyLabeled', 'skipArchived', 'skipRead',
+    'onlyPrimaryCategory', 'skipUpdatesAndForumsCategory', 'enabledGmailCategoryTabs',
+    'gmailCategoryFallbackEnabled', 'maxBodyChars', 'maxMessagesPerRun', 'maxCompensationMessages',
+    'shortReplyContextEnabled', 'addNeedsReviewLabel', 'needsReviewLabelName', 'skipLabelName',
+    'dryRun', 'sensitiveEmailExclusion', 'sensitiveLocalClassify', 'dailyTokenBudget', 'dailyApiCallLimit',
+    'dailyRuntimeLimitSeconds', 'autoDowngradeOnQuota', 'logRetentionDays', 'logMaxEntries',
+    'customPrompt', 'excludedSenders', 'excludedLabelIds', 'statusLabelIds'
+  ];
+
+  var SAFE_PORTABLE_API_KEYS = ['provider', 'baseUrl', 'model', 'useJsonMode', 'maxTokens'];
+  var SAFE_PORTABLE_BACKUP_API_KEYS = ['provider', 'baseUrl', 'model', 'useJsonMode'];
+  var SAFE_PORTABLE_LABEL_KEYS = [
+    'key', 'gmailLabelId', 'name', 'nameZh', 'nameEn', 'description',
+    'enabled', 'automationLevel', 'gmailCategory', 'gmailCategoryExplicitNone',
+    'isDefault', 'protectedCategory', 'colorBg', 'colorText', 'colorExplicitNone'
+  ];
+
+  function pickAllowedFields(source, allowedKeys) {
+    var out = {};
+    if (!source || typeof source !== 'object') return out;
+    for (var i = 0; i < allowedKeys.length; i++) {
+      var k = allowedKeys[i];
+      if (Object.prototype.hasOwnProperty.call(source, k) && source[k] !== undefined) {
+        out[k] = source[k];
+      }
+    }
+    return out;
+  }
+
+  function normalizeLabelNameForMatch(name) {
+    return String(name || '').replace(/^[^\u4e00-\u9fa5a-z0-9]+/i, '').trim().toLowerCase();
+  }
+
+  function remapImportedLabelsForCurrentAccount(importedLabels, currentConfig) {
+    if (!Array.isArray(importedLabels)) return undefined;
+    var gmailLabels = [];
+    try {
+      if (typeof GmailService !== 'undefined' && GmailService.listLabels) {
+        gmailLabels = GmailService.listLabels() || [];
+      }
+    } catch (e) {
+      gmailLabels = [];
+    }
+
+    var gmailById = {};
+    var gmailByExactName = {};
+    var gmailByCleanName = {};
+    for (var g = 0; g < gmailLabels.length; g++) {
+      var gl = gmailLabels[g];
+      if (!gl || gl.type !== 'user') continue;
+      gmailById[gl.id] = gl;
+      gmailByExactName[String(gl.name || '').trim().toLowerCase()] = gl;
+      var cleaned = normalizeLabelNameForMatch(gl.name);
+      if (cleaned && !gmailByCleanName[cleaned]) gmailByCleanName[cleaned] = gl;
+    }
+
+    var localByKey = {};
+    var existingLabels = (currentConfig && Array.isArray(currentConfig.labels)) ? currentConfig.labels : [];
+    for (var ex = 0; ex < existingLabels.length; ex++) {
+      if (existingLabels[ex] && existingLabels[ex].key) {
+        localByKey[existingLabels[ex].key] = existingLabels[ex];
+      }
+    }
+
+    var remapped = [];
+    var seenIds = {};
+    for (var i = 0; i < importedLabels.length; i++) {
+      var item = pickAllowedFields(importedLabels[i], SAFE_PORTABLE_LABEL_KEYS);
+      var targetId = '';
+      var candidateNames = [item.name, item.nameZh, item.nameEn];
+      // Prefer matching by current account's Gmail label names (cross-account safe)
+      for (var n = 0; n < candidateNames.length && !targetId; n++) {
+        var rawName = String(candidateNames[n] || '').trim().toLowerCase();
+        if (rawName && gmailByExactName[rawName]) {
+          targetId = gmailByExactName[rawName].id;
+          break;
+        }
+        var cleanName = normalizeLabelNameForMatch(candidateNames[n]);
+        if (cleanName && gmailByCleanName[cleanName]) {
+          targetId = gmailByCleanName[cleanName].id;
+          break;
+        }
+      }
+      // Fallback: match existing local label by semantic key
+      if (!targetId && item.key && localByKey[item.key] && localByKey[item.key].gmailLabelId) {
+        var localId = localByKey[item.key].gmailLabelId;
+        if (gmailLabels.length === 0 || gmailById[localId]) {
+          targetId = localId;
+        }
+      }
+      // Final fallback: keep gmailLabelId ONLY if it actually exists in this Gmail account
+      if (!targetId && item.gmailLabelId && gmailById[item.gmailLabelId]) {
+        targetId = item.gmailLabelId;
+      }
+      if (targetId && !seenIds[targetId]) {
+        seenIds[targetId] = true;
+        item.gmailLabelId = targetId;
+        remapped.push(item);
+      }
+    }
+    return remapped;
+  }
+
   function exportSafeConfig() {
     var cfg = getConfig();
-    var exported = stripSensitiveFields(cfg);
+    var exported = pickAllowedFields(cfg, SAFE_PORTABLE_TOP_KEYS);
+    exported.api = pickAllowedFields(cfg.api, SAFE_PORTABLE_API_KEYS);
+    exported.backupApi = pickAllowedFields(cfg.backupApi, SAFE_PORTABLE_BACKUP_API_KEYS);
+    exported.labels = Array.isArray(cfg.labels)
+      ? cfg.labels.map(function (l) { return pickAllowedFields(l, SAFE_PORTABLE_LABEL_KEYS); })
+      : [];
+    exported = stripSensitiveFields(exported);
     exported.exportedAt = new Date().toISOString();
     exported.containsSecrets = false;
     return exported;
   }
 
   function importSafeConfig(payload) {
-    if (!payload || typeof payload !== 'object') {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       throw new Error('无效的配置 JSON / Invalid configuration payload.');
     }
-    var safePayload = stripSensitiveFields(payload);
-    delete safePayload.exportedAt;
-    delete safePayload.containsSecrets;
+    var current = getConfig();
+    // Strict allowlist import: NEVER inherit enabled, aiDataConsent, apiHealth, or backupApi authorization/enabled!
+    var safePayload = pickAllowedFields(payload, SAFE_PORTABLE_TOP_KEYS);
+    if (payload.api && typeof payload.api === 'object') {
+      safePayload.api = pickAllowedFields(payload.api, SAFE_PORTABLE_API_KEYS);
+    }
+    if (payload.backupApi && typeof payload.backupApi === 'object') {
+      safePayload.backupApi = pickAllowedFields(payload.backupApi, SAFE_PORTABLE_BACKUP_API_KEYS);
+    }
+    if (Array.isArray(payload.labels)) {
+      safePayload.labels = remapImportedLabelsForCurrentAccount(payload.labels, current);
+    }
+    safePayload = stripSensitiveFields(safePayload);
     return saveConfig(safePayload);
   }
 
@@ -455,13 +588,17 @@ var ConfigManager = (function () {
   }
 
   function recordApiHealth(ok, errorCode) {
-    return saveConfig({
-      apiHealth: {
-        testedOk: Boolean(ok),
-        lastErrorCode: ok ? '' : String(errorCode || 'api_error'),
-        checkedAt: new Date().toISOString()
-      }
-    });
+    var nextHealth = {
+      testedOk: Boolean(ok),
+      lastErrorCode: ok ? '' : String(errorCode || 'api_error'),
+      checkedAt: new Date().toISOString()
+    };
+    // Write runtime apiHealth to its dedicated property so background checks never contend with ALK_CONFIG_V1!
+    if (StateManager.setApiHealth) {
+      StateManager.setApiHealth(nextHealth);
+      return getConfig();
+    }
+    return saveConfig({ apiHealth: nextHealth });
   }
 
   function recordAiDataConsent(accepted, host) {
