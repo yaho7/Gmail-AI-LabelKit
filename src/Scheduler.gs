@@ -1172,8 +1172,13 @@ var Scheduler = (function () {
         CATEGORY_FORUMS: '-category:forums'
       };
       for (var tq = 0; tq < activeTabs.length; tq++) {
-        if (tabQueryMap[activeTabs[tq]]) {
-          parts.push(tabQueryMap[activeTabs[tq]]);
+        var tabId = activeTabs[tq];
+        // Do not exclude -category:updates by default since Gmail shows many CATEGORY_UPDATES mails in Primary
+        if (tabId === 'CATEGORY_UPDATES' && cfg.skipUpdatesCategory !== true) {
+          continue;
+        }
+        if (tabQueryMap[tabId]) {
+          parts.push(tabQueryMap[tabId]);
         }
       }
     }

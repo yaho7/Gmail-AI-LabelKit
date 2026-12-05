@@ -531,14 +531,14 @@ test('H14: Gmail category filter skips Promotions/Social by default while preser
     ['CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL', 'CATEGORY_UPDATES', 'CATEGORY_FORUMS']
   );
 
-  // Batch query excludes all 4 enabled Gmail category tabs by default
+  // Batch query excludes Promotions/Social/Forums by default, while KEEPING Updates (since Gmail shows many Updates in Primary!)
   const q = env.ctx.Scheduler.buildBatchQuery({ timeRange: '7d', customQuery: 'in:inbox' });
   assert.ok(q.includes('-category:promotions'));
   assert.ok(q.includes('-category:social'));
-  assert.ok(q.includes('-category:updates'));
+  assert.ok(!q.includes('-category:updates'));
   assert.ok(q.includes('-category:forums'));
 
-  // 1. Promotions & Updates emails -> skipped by default with ZERO AI calls
+  // 1. Promotions email -> skipped by default with ZERO AI calls
   env.makeMessage({
     id: 'm_promo_tab',
     subject: '50% off sale',
@@ -550,18 +550,7 @@ test('H14: Gmail category filter skips Promotions/Social by default while preser
   assert.equal(promoRes.reason, 'skipped_category_promotions');
   assert.equal(env.state.urlFetchCalls.length, 0);
 
-  env.makeMessage({
-    id: 'm_updates_default_skip',
-    subject: 'Routine update',
-    bodyText: 'Status notice',
-    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_UPDATES']
-  });
-  const skipUpdRes = env.ctx.Scheduler.processSingleMessage('m_updates_default_skip');
-  assert.equal(skipUpdRes.status, 'skipped');
-  assert.equal(skipUpdRes.reason, 'skipped_category_updates');
-
-  // 2. When user unchecks Updates tab (because Updates appear in Primary), Cloudflare Updates email IS classified & <think> JSON parsed cleanly!
-  env.ctx.ConfigManager.saveConfig({ enabledGmailCategoryTabs: ['CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL'] });
+  // 2. CATEGORY_UPDATES email (e.g. Cloudflare/bills shown in Primary) is NOT skipped by default!
   env.makeMessage({
     id: 'm_cloudflare_updates',
     from: 'Cloudflare <noreply@cloudflare.com>',
@@ -572,6 +561,20 @@ test('H14: Gmail category filter skips Promotions/Social by default while preser
   const cfRes = env.ctx.Scheduler.processSingleMessage('m_cloudflare_updates');
   assert.equal(cfRes.status, 'classified');
   assert.equal(env.state.urlFetchCalls.length, 1);
+
+  // Only when user explicitly opts in via skipUpdatesCategory=true does CATEGORY_UPDATES auto-skip
+  env.ctx.ConfigManager.saveConfig({ skipUpdatesCategory: true });
+  env.makeMessage({
+    id: 'm_updates_opt_in_skip',
+    subject: 'Routine update',
+    bodyText: 'Status notice',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_UPDATES']
+  });
+  const skipUpdRes = env.ctx.Scheduler.processSingleMessage('m_updates_opt_in_skip');
+  assert.equal(skipUpdRes.status, 'skipped');
+  assert.equal(skipUpdRes.reason, 'skipped_category_updates');
+  assert.equal(env.state.urlFetchCalls.length, 1);
+  env.ctx.ConfigManager.saveConfig({ skipUpdatesCategory: false });
 
   // 3. Manual classify on Promotions email still works when user explicitly triggers it
   const manualPromo = env.ctx.Scheduler.processSingleMessage('m_promo_tab', { isManual: true });

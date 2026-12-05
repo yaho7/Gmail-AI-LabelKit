@@ -182,6 +182,11 @@ var RuleEngine = (function () {
     var activeTabs = getActiveGmailCategoryTabs(cfg);
     for (var i = 0; i < labelIds.length; i++) {
       var id = labelIds[i];
+      // Gmail tags most Primary transactional emails (bills, receipts, orders, SaaS notices) with CATEGORY_UPDATES
+      // even when visually shown in Primary. NEVER auto-skip CATEGORY_UPDATES unless explicitly opted in!
+      if (id === 'CATEGORY_UPDATES' && cfg.skipUpdatesCategory !== true) {
+        continue;
+      }
       if (activeTabs.indexOf(id) !== -1) {
         return { skipped: true, categoryId: id };
       }

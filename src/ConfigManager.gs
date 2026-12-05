@@ -163,6 +163,7 @@ var ConfigManager = (function () {
       skipArchived: true,
       skipRead: false,
       onlyPrimaryCategory: true,
+      skipUpdatesCategory: false,
       skipUpdatesAndForumsCategory: true,
       enabledGmailCategoryTabs: ['CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL', 'CATEGORY_UPDATES', 'CATEGORY_FORUMS'],
       gmailCategoryFallbackEnabled: true,
@@ -296,6 +297,7 @@ var ConfigManager = (function () {
     next.skipArchived = next.skipArchived !== false;
     next.skipRead = Boolean(next.skipRead);
     next.onlyPrimaryCategory = next.onlyPrimaryCategory !== false;
+    next.skipUpdatesCategory = Boolean(next.skipUpdatesCategory);
     next.skipUpdatesAndForumsCategory = Boolean(next.skipUpdatesAndForumsCategory);
     if (Array.isArray(next.enabledGmailCategoryTabs)) {
       var validTabs = [];
@@ -429,7 +431,7 @@ var ConfigManager = (function () {
   var SAFE_PORTABLE_TOP_KEYS = [
     'language', 'checkIntervalHours', 'bufferSeconds', 'labelMode', 'labelNamingStyle',
     'labelIconsEnabled', 'allowMultiLabel', 'skipAlreadyLabeled', 'skipArchived', 'skipRead',
-    'onlyPrimaryCategory', 'skipUpdatesAndForumsCategory', 'enabledGmailCategoryTabs',
+    'onlyPrimaryCategory', 'skipUpdatesCategory', 'skipUpdatesAndForumsCategory', 'enabledGmailCategoryTabs',
     'gmailCategoryFallbackEnabled', 'maxBodyChars', 'maxMessagesPerRun', 'maxCompensationMessages',
     'shortReplyContextEnabled', 'addNeedsReviewLabel', 'needsReviewLabelName', 'skipLabelName',
     'dryRun', 'sensitiveEmailExclusion', 'sensitiveLocalClassify', 'dailyTokenBudget', 'dailyApiCallLimit',
