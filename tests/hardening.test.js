@@ -1157,7 +1157,7 @@ test('H19: Manual 0-token sync moves previously labeled inbox emails to bound Gm
   const cardTexts = ctxActionResp.navigation.updateCard.sections.flatMap((s) => (s.widgets || []).map((w) => w.text || '')).join('\n');
   assert.ok(cardTexts.includes('需处理'), 'Warning banner should include readable protection reason');
 
-  // 9. Stuck email already carrying CATEGORY_UPDATES (without CATEGORY_PERSONAL) triggers 2-step reset once on sync (remove all 5 -> add target), then skips on 2nd run
+  // 9. Preserve an Updates message that is already correctly categorized.
   env.state.threadModifyCalls = [];
   env.makeMessage({
     id: 'm_stuck_updates_1',
@@ -1167,11 +1167,9 @@ test('H19: Manual 0-token sync moves previously labeled inbox emails to bound Gm
     labelIds: ['INBOX', 'UNREAD', 'CATEGORY_UPDATES', notifLabel.gmailLabelId]
   });
   const firstReset = env.ctx.Scheduler.syncLabeledEmailsToGmailCategories({ gmailLabelId: notifLabel.gmailLabelId });
-  assert.equal(firstReset.moved, 2); // m_notif_reason_card (normal move) + m_stuck_updates_1 (2-step reset)
+  assert.equal(firstReset.moved, 1); // m_notif_reason_card still needed a move.
   const stuckCalls = env.state.threadModifyCalls.filter((c) => c.threadId === 'th_stuck_updates_1');
-  assert.equal(stuckCalls.length, 2);
-  assert.equal(stuckCalls[0].removeLabelIds.length, 5);
-  assert.deepEqual(Array.from(stuckCalls[1].addLabelIds), ['CATEGORY_UPDATES']);
+  assert.equal(stuckCalls.length, 0);
   assert.ok(env.state.messages.m_stuck_updates_1.labelIds.includes('CATEGORY_UPDATES'));
   assert.ok(env.state.messages.m_stuck_updates_1.labelIds.includes('INBOX'));
   assert.ok(env.state.messages.m_stuck_updates_1.labelIds.includes('UNREAD'));
@@ -1261,15 +1259,15 @@ test('H20: Post-mutation thread verification catches partial inconsistency, writ
   assert.equal(latestLog.categoryVerifyStatus, 'verified');
 });
 
-test('Updates fallback reapplies an existing Updates category for safe bound and AI-only matches', () => {
+test('Updates fallback checks an existing Updates category without rewriting it', () => {
   const env = setupReadyEnv();
   const cfg = env.ctx.ConfigManager.getConfig();
   const notifications = cfg.labels.find((label) => label.key === 'notifications');
 
   for (const scenario of [
-    { id: 'bound', labelIds: [notifications.gmailLabelId], aiCategory: '', shouldReset: true },
-    { id: 'ai_only', labelIds: [], aiCategory: 'CATEGORY_UPDATES', shouldReset: true },
-    { id: 'needs_action', labelIds: [notifications.gmailLabelId], requiresAction: true, shouldReset: false }
+    { id: 'bound', labelIds: [notifications.gmailLabelId], aiCategory: '', shouldVerify: true },
+    { id: 'ai_only', labelIds: [], aiCategory: 'CATEGORY_UPDATES', shouldVerify: true },
+    { id: 'needs_action', labelIds: [notifications.gmailLabelId], requiresAction: true, shouldVerify: false }
   ]) {
     env.state.urlFetchHandler = () => ({
       statusCode: 200,
@@ -1295,26 +1293,25 @@ test('Updates fallback reapplies an existing Updates category for safe bound and
 
     const result = env.ctx.Scheduler.processSingleMessage(scenario.id);
     assert.equal(result.status, 'classified');
-    assert.equal(result.appliedGmailCategory, scenario.shouldReset ? 'CATEGORY_UPDATES' : '', scenario.id);
+    assert.equal(result.appliedGmailCategory, scenario.shouldVerify ? 'CATEGORY_UPDATES' : '', scenario.id);
     const calls = (env.state.threadModifyCalls || []).filter((call) => call.threadId === threadId);
-    if (scenario.shouldReset) {
+    assert.equal(calls.length, 0);
+    if (scenario.shouldVerify) {
       assert.equal(result.categoryVerifyStatus, 'verified');
-      assert.equal(calls.length, 2);
-      assert.ok(calls[0].removeLabelIds.includes('CATEGORY_UPDATES'));
-      assert.deepEqual(Array.from(calls[1].addLabelIds), ['CATEGORY_UPDATES']);
     } else {
       assert.equal(result.gmailCategoryNote, 'blocked_by_safety');
-      assert.equal(calls.length, 0);
     }
     assert.ok(env.state.messages[scenario.id].labelIds.includes('INBOX'));
     assert.ok(env.state.messages[scenario.id].labelIds.includes('UNREAD'));
   }
 });
 
-test('Updates reset failure retries the reset even if rollback restored the target label', () => {
+test('Updates retries fill a missing sibling category without removing an existing Updates label', () => {
   const env = setupReadyEnv();
   const notifications = env.ctx.ConfigManager.getConfig().labels.find((label) => label.key === 'notifications');
   const messageId = 'm_updates_retry';
+  const threadId = 'th_updates_retry';
+  const siblingId = 'm_updates_retry_sibling';
   env.state.urlFetchHandler = () => ({
     statusCode: 200,
     body: { choices: [{ message: { content: JSON.stringify({
@@ -1329,16 +1326,13 @@ test('Updates reset failure retries the reset even if rollback restored the targ
   });
   env.makeMessage({
     id: messageId,
+    threadId,
     subject: 'Monthly statement',
     bodyText: 'Your statement is ready.',
     labelIds: ['INBOX', 'UNREAD', 'CATEGORY_UPDATES']
   });
-  env.state.threadModifyHandler = (body, threadId) => {
-    if (body.addLabelIds) throw new Error('503 adding the category');
-    env.state.messages[messageId].labelIds = env.state.messages[messageId].labelIds
-      .filter((id) => !body.removeLabelIds.includes(id));
-    return { id: threadId };
-  };
+  env.makeMessage({ id: siblingId, threadId, labelIds: ['INBOX', 'CATEGORY_PERSONAL'] });
+  env.state.threadModifyHandler = () => { throw new Error('503 adding the category'); };
 
   const nowMs = Date.now();
   const result = env.ctx.Scheduler.processSingleMessage(messageId, { nowMs });
@@ -1352,9 +1346,10 @@ test('Updates reset failure retries the reset even if rollback restored the targ
   env.state.threadModifyCalls = [];
   const retries = env.ctx.Scheduler.processDueCategoryRetries({ nowMs: nowMs + 20 * 60 * 1000 });
   assert.equal(retries.succeeded, 1);
-  assert.equal(env.state.threadModifyCalls.length, 2);
-  assert.ok(env.state.threadModifyCalls[0].removeLabelIds.includes('CATEGORY_UPDATES'));
-  assert.deepEqual(Array.from(env.state.threadModifyCalls[1].addLabelIds), ['CATEGORY_UPDATES']);
+  assert.equal(env.state.threadModifyCalls.length, 1);
+  assert.ok(!env.state.threadModifyCalls[0].removeLabelIds.includes('CATEGORY_UPDATES'));
+  assert.deepEqual(Array.from(env.state.threadModifyCalls[0].addLabelIds), ['CATEGORY_UPDATES']);
+  assert.ok(env.state.messages[siblingId].labelIds.includes('CATEGORY_UPDATES'));
   assert.equal(env.state.urlFetchCalls.length, 1);
   assert.equal(env.ctx.StateManager.hasPendingCategoryRetry(messageId), false);
 });
@@ -1416,4 +1411,7 @@ test('Updates label confirmation does not count as a move when Gmail search stil
 
   stillInPrimary = false;
   assert.equal(ctx.GmailService.verifyThreadCategory(message.threadId, message.id, 'CATEGORY_UPDATES').verified, true);
+  const syncedAfterNativeMove = ctx.Scheduler.syncLabeledEmailsToGmailCategories({ gmailLabelId: notifications.gmailLabelId });
+  assert.equal(syncedAfterNativeMove.alreadyInTargetTab, true);
+  assert.equal((env.state.threadModifyCalls || []).length, 0);
 });

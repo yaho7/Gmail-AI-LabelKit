@@ -519,27 +519,29 @@ var Scheduler = (function () {
             };
           }
         }
-        // Gmail inbox tabs render at the thread level; default to atomic single-call sync, using 2-step only when needed for stuck already-tagged mail
         if (shouldRunCategoryWrite) {
-          var prevCategories = (liveMsg && Array.isArray(liveMsg.labelIds))
-            ? liveMsg.labelIds.filter(function (id) { return String(id).indexOf('CATEGORY_') === 0; })
-            : [];
+          var verifyRes = checkExistingUpdatesCategory(liveMsg, intendedGmailCategory);
+          var useTwoStepReset = resolution.needsTwoStepCategoryReset && intendedGmailCategory !== 'CATEGORY_UPDATES';
           var categoryWriteFailed = false;
           var categoryWriteErrMsg = '';
-          if (resolution.needsTwoStepCategoryReset) {
+          if (!verifyRes) {
             try {
-              var resetRes = GmailService.reassignCategoryTwoStep(
-                messageId,
-                liveMsg && liveMsg.threadId ? liveMsg.threadId : '',
-                intendedGmailCategory,
-                prevCategories
-              );
-              if (resetRes && resetRes.modified) {
-                modifyResult.modified = true;
+              if (useTwoStepReset) {
+                var prevCategories = (liveMsg.labelIds || []).filter(function (id) { return id.indexOf('CATEGORY_') === 0; });
+                modifyResult.modified = GmailService.reassignCategoryTwoStep(
+                  messageId, liveMsg.threadId || '', intendedGmailCategory, prevCategories
+                ).modified || modifyResult.modified;
+              } else if (liveMsg.threadId) {
+                modifyResult.modified = GmailService.modifyThreadCategory(liveMsg.threadId, intendedGmailCategory).modified || modifyResult.modified;
+              } else if (resolution.needsTwoStepCategoryReset) {
+                var competingCategories = liveMsg.labelIds.filter(function (id) {
+                  return id.indexOf('CATEGORY_') === 0 && id !== intendedGmailCategory;
+                });
+                modifyResult.modified = GmailService.modifyMessage(messageId, [intendedGmailCategory], competingCategories).modified || modifyResult.modified;
               }
-            } catch (twoStepErr) {
+            } catch (categoryWriteError) {
               categoryWriteFailed = true;
-              categoryWriteErrMsg = String(twoStepErr && twoStepErr.message ? twoStepErr.message : twoStepErr);
+              categoryWriteErrMsg = String(categoryWriteError && categoryWriteError.message ? categoryWriteError.message : categoryWriteError);
               AppLogger.warn('thread_category_sync_failed', {
                 messageId: messageId,
                 outcome: 'thread_category_sync_failed',
@@ -548,35 +550,12 @@ var Scheduler = (function () {
                 error: categoryWriteErrMsg
               });
             }
-          } else if (liveMsg && liveMsg.threadId) {
-            try {
-              GmailService.modifyThreadCategory(
-                liveMsg.threadId,
-                intendedGmailCategory,
-                resolution.categoryRemoveLabelIds || ['CATEGORY_PERSONAL']
-              );
-            } catch (threadCatErr) {
-              categoryWriteFailed = true;
-              categoryWriteErrMsg = String(threadCatErr && threadCatErr.message ? threadCatErr.message : threadCatErr);
-              AppLogger.warn('thread_category_sync_failed', {
-                messageId: messageId,
-                outcome: 'thread_category_sync_failed',
-                targetGmailCategory: intendedGmailCategory,
-                categoryVerifyStatus: 'write_error',
-                error: categoryWriteErrMsg
-              });
-            }
+            verifyRes = GmailService.verifyThreadCategory(liveMsg.threadId || '', messageId, intendedGmailCategory);
           }
 
-          // Re-read FINAL thread state AFTER all modify calls finish; only populate appliedGmailCategory on verified success!
-          var verifyRes = GmailService.verifyThreadCategory(
-            liveMsg && liveMsg.threadId ? liveMsg.threadId : '',
-            messageId,
-            intendedGmailCategory
-          );
           actualGmailCategories = Array.isArray(verifyRes.actualCategories) ? verifyRes.actualCategories : [];
           // A failed reset may have restored the same target label during rollback.
-          var categoryVerified = verifyRes.verified && !(categoryWriteFailed && resolution.needsTwoStepCategoryReset);
+          var categoryVerified = verifyRes.verified && !(categoryWriteFailed && useTwoStepReset);
           categoryVerifyStatus = categoryWriteFailed && !categoryVerified ? 'write_error' : verifyRes.status;
           if (categoryVerified) {
             StateManager.markCategoryResetDone(messageId, {
@@ -1478,6 +1457,15 @@ var Scheduler = (function () {
     return lockResult && lockResult.status === 'locked' ? StateManager.getBatchState() : lockResult;
   }
 
+  function checkExistingUpdatesCategory(message, targetCategory) {
+    var ids = Array.isArray(message.labelIds) ? message.labelIds : [];
+    if (targetCategory !== 'CATEGORY_UPDATES' || ids.indexOf(targetCategory) === -1) return null;
+
+    // Removing Updates can undo a user's native Gmail tab move even if the label is reapplied.
+    var result = GmailService.verifyThreadCategory(message.threadId || '', message.id, targetCategory);
+    return result.status === 'mismatch' ? null : result;
+  }
+
   /**
    * 0-Token retroactive sync: moves already-labeled Inbox emails into their bound
    * Gmail native category tab (Promotions / Social / Updates / Forums).
@@ -1674,9 +1662,26 @@ var Scheduler = (function () {
               continue;
             }
             var alreadyTaggedOnly = liveIds.indexOf(targetCat) !== -1 && !hasPrimary;
+            var existingUpdates = checkExistingUpdatesCategory(liveMsg, targetCat);
+            if (existingUpdates) {
+              if (existingUpdates.verified) {
+                alreadyVerifiedCount++;
+                if (!sampleVerifiedCategory) sampleVerifiedCategory = targetCat;
+              } else {
+                checked++;
+                if (existingUpdates.status === 'still_in_primary') {
+                  stillInPrimary++;
+                  if (!effectiveDryRun) StateManager.removeCategoryRetry(mid);
+                } else {
+                  fetchErrors++;
+                  skipped++;
+                }
+              }
+              continue;
+            }
             // Verify live thread state before skipping on reset marker (#5):
             // Never skip blindly if a new message joined the thread or any INBOX sibling lacks exclusive targetCat!
-            if (alreadyTaggedOnly && StateManager.isCategoryResetDone(mid, targetCat)) {
+            if (alreadyTaggedOnly && targetCat !== 'CATEGORY_UPDATES' && StateManager.isCategoryResetDone(mid, targetCat)) {
               var skipVerified = false;
               if (liveMsg.threadId) {
                 var preSkipThreadMeta = GmailService.getThreadMessagesMetadata(liveMsg.threadId);
@@ -1706,22 +1711,6 @@ var Scheduler = (function () {
               } else {
                 var singleCats = liveIds.filter(function (c) { return allCategories.indexOf(c) !== -1; });
                 skipVerified = singleCats.length === 1 && singleCats[0] === targetCat;
-              }
-              if (skipVerified && targetCat === 'CATEGORY_UPDATES') {
-                var tabVerify = GmailService.verifyThreadCategory(liveMsg.threadId || '', mid, targetCat);
-                if (tabVerify.status === 'still_in_primary') {
-                  checked++;
-                  stillInPrimary++;
-                  if (!effectiveDryRun) StateManager.removeCategoryRetry(mid);
-                  continue;
-                }
-                if (tabVerify.status === 'read_error') {
-                  checked++;
-                  fetchErrors++;
-                  skipped++;
-                  continue;
-                }
-                skipVerified = tabVerify.verified;
               }
               if (skipVerified) {
                 alreadyVerifiedCount++;
@@ -1808,7 +1797,7 @@ var Scheduler = (function () {
 
             if (!effectiveDryRun) {
               try {
-                if (alreadyTaggedOnly) {
+                if (alreadyTaggedOnly && targetCat !== 'CATEGORY_UPDATES') {
                   // Explicit 2-step repair ONLY for stuck emails already carrying targetCat without CATEGORY_PERSONAL
                   GmailService.reassignCategoryTwoStep(mid, liveMsg.threadId || '', targetCat, prevCats);
                 } else {
@@ -2140,7 +2129,6 @@ var Scheduler = (function () {
       var prevCats = liveIds.filter(function (id) { return allCategories.indexOf(id) !== -1; });
       var removeCats = allCategories.filter(function (c) { return c !== targetCat; });
       var alreadyTaggedOnly = liveIds.indexOf(targetCat) !== -1 && liveIds.indexOf('CATEGORY_PERSONAL') === -1;
-      var retryUpdatesReset = targetCat === 'CATEGORY_UPDATES' && prevCats.length === 1 && alreadyTaggedOnly;
 
       if (effectiveDryRun) {
         return {
@@ -2154,30 +2142,32 @@ var Scheduler = (function () {
         };
       }
 
-      try {
-        // Reapply an existing Updates label on retry so a rolled-back reset can be completed.
-        if (alreadyTaggedOnly && (!opts.fromRetryQueue || retryUpdatesReset) && opts.allowTwoStepRepair !== false) {
-          GmailService.reassignCategoryTwoStep(messageId, liveMsg.threadId || '', targetCat, prevCats);
-        } else {
-          GmailService.modifyMessage(messageId, [targetCat], removeCats);
-          if (liveMsg.threadId) {
-            GmailService.modifyThreadCategory(liveMsg.threadId, targetCat, removeCats);
+      var existingUpdates = checkExistingUpdatesCategory(liveMsg, targetCat);
+      if (!existingUpdates) {
+        try {
+          if (alreadyTaggedOnly && targetCat !== 'CATEGORY_UPDATES' && !opts.fromRetryQueue && opts.allowTwoStepRepair !== false) {
+            GmailService.reassignCategoryTwoStep(messageId, liveMsg.threadId || '', targetCat, prevCats);
+          } else {
+            GmailService.modifyMessage(messageId, [targetCat], removeCats);
+            if (liveMsg.threadId) {
+              GmailService.modifyThreadCategory(liveMsg.threadId, targetCat, removeCats);
+            }
           }
+        } catch (modErr) {
+          var modErrMsg = String(modErr && modErr.message ? modErr.message : modErr);
+          StateManager.scheduleCategoryRetry(messageId, liveMsg.threadId || '', targetCat, modErrMsg, nowMs);
+          AppLogger.warn('category_resync_failed', {
+            messageId: messageId,
+            outcome: 'category_resync_write_error',
+            targetGmailCategory: targetCat,
+            categoryVerifyStatus: 'write_error',
+            error: modErrMsg
+          });
+          return { ok: false, verified: false, cancelled: false, status: 'write_error', targetGmailCategory: targetCat, error: modErrMsg, dryRun: false };
         }
-      } catch (modErr) {
-        var modErrMsg = String(modErr && modErr.message ? modErr.message : modErr);
-        StateManager.scheduleCategoryRetry(messageId, liveMsg.threadId || '', targetCat, modErrMsg, nowMs);
-        AppLogger.warn('category_resync_failed', {
-          messageId: messageId,
-          outcome: 'category_resync_write_error',
-          targetGmailCategory: targetCat,
-          categoryVerifyStatus: 'write_error',
-          error: modErrMsg
-        });
-        return { ok: false, verified: false, cancelled: false, status: 'write_error', targetGmailCategory: targetCat, error: modErrMsg, dryRun: false };
       }
 
-      var verifyRes = GmailService.verifyThreadCategory(liveMsg.threadId || '', messageId, targetCat);
+      var verifyRes = existingUpdates || GmailService.verifyThreadCategory(liveMsg.threadId || '', messageId, targetCat);
       if (verifyRes.verified) {
         StateManager.markCategoryResetDone(messageId, {
           threadId: liveMsg.threadId || '',
@@ -2203,7 +2193,7 @@ var Scheduler = (function () {
           targetGmailCategory: targetCat,
           appliedGmailCategory: targetCat,
           actualGmailCategories: verifyRes.actualCategories || [],
-          modified: true,
+          modified: !existingUpdates,
           dryRun: false
         };
       }
