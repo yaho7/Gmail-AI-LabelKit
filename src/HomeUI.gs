@@ -484,7 +484,7 @@ var HomeUI = (function () {
     var prefix = result.dryRun ? UITheme.colorText('[' + t('statusDryRunTag') + '] ', UITheme.COLORS.WARNING, true) : '';
 
     var levelBottom = I18n.formatLevelName(result.appliedLevel, lang);
-    if (result.appliedGmailCategory) {
+    if (result.dryRun && result.appliedGmailCategory) {
       levelBottom += ' · ' + I18n.formatGmailCategoryShort(result.appliedGmailCategory, lang);
     }
 
@@ -553,6 +553,9 @@ var HomeUI = (function () {
       if (verifyStatus === 'verified' && !pendingCatRetry) {
         verifyText = t('gmailCatVerifyVerified', { cat: targetCatPlain });
         verifyColor = UITheme.COLORS.SUCCESS;
+      } else if (verifyStatus === 'still_in_primary') {
+        verifyText = t('gmailCatVerifyStillInPrimary');
+        verifyColor = UITheme.COLORS.WARNING;
       } else if (verifyStatus === 'read_error') {
         verifyText = t('gmailCatVerifyReadError', { cat: targetCatPlain });
         verifyColor = UITheme.COLORS.WARNING;
@@ -572,7 +575,7 @@ var HomeUI = (function () {
           .setText(UITheme.colorText(verifyText, verifyColor, true))
           .setWrapText(true));
       }
-      if (msgIdForRepair && (pendingCatRetry || (verifyStatus && verifyStatus !== 'verified'))) {
+      if (msgIdForRepair && verifyStatus !== 'still_in_primary' && (pendingCatRetry || (verifyStatus && verifyStatus !== 'verified'))) {
         sec.addWidget(CardService.newTextButton()
           .setText(t('btnResyncCategoryZeroToken'))
           .setOnClickAction(CardService.newAction().setLoadIndicator(CardService.LoadIndicator.SPINNER)

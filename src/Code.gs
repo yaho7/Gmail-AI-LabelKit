@@ -172,7 +172,9 @@ function onResyncSingleMessageCategoryAction(e) {
   var catName = I18n.formatGmailCategoryPlainName(res.targetGmailCategory || targetCategory, lang) || (res.targetGmailCategory || targetCategory);
   var note = res && res.verified
     ? I18n.t('resyncCatSuccessMsg', lang, { cat: catName })
-    : I18n.t('resyncCatFailMsg', lang, { status: (res && res.status) || 'error' });
+    : res && res.status === 'still_in_primary'
+      ? I18n.t('gmailCatVerifyStillInPrimary', lang)
+      : I18n.t('resyncCatFailMsg', lang, { status: (res && res.status) || 'error' });
 
   var builder = CardService.newActionResponseBuilder()
     .setNotification(CardService.newNotification().setText(note))
@@ -800,7 +802,7 @@ function formatSyncGmailCategoriesBanner(res, lang) {
   if (res.status === 'no_bound_labels') {
     return { kind: 'warning', text: I18n.t('syncGmailCatNoBound', lang) };
   }
-  if (res.moved === 0 && res.skippedConflict === 0 && !res.unchangedByGmail) {
+  if (res.moved === 0 && res.skippedConflict === 0 && !res.unchangedByGmail && !res.stillInPrimary) {
     if (res.alreadyInTargetTab && res.sampleTargetCategory) {
       var catShort = I18n.formatGmailCategoryPlainName(res.sampleTargetCategory, lang) || I18n.formatGmailCategoryShort(res.sampleTargetCategory, lang);
       return { kind: 'info', text: I18n.t('syncGmailCatAlreadyInTab', lang, { cat: catShort }) };
@@ -815,10 +817,13 @@ function formatSyncGmailCategoriesBanner(res, lang) {
   if (res.unchangedByGmail > 0) {
     text += I18n.t('syncGmailCatUnchangedSuffix', lang, { n: res.unchangedByGmail });
   }
+  if (res.stillInPrimary > 0) {
+    text += I18n.t('syncGmailCatStillInPrimarySuffix', lang, { n: res.stillInPrimary });
+  }
   if (res.hasMore) {
     text += I18n.t('syncGmailCatMoreSuffix', lang);
   }
-  return { kind: res.unchangedByGmail > 0 && res.moved === 0 ? 'warning' : (res.dryRun ? 'info' : 'success'), text: text };
+  return { kind: res.stillInPrimary > 0 || (res.unchangedByGmail > 0 && res.moved === 0) ? 'warning' : (res.dryRun ? 'info' : 'success'), text: text };
 }
 
 function onSyncLabelGmailCategoryAction(e) {

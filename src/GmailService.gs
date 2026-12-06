@@ -435,26 +435,33 @@ var GmailService = (function () {
     }
   }
 
-  /**
-   * Re-reads the FINAL post-mutation state of the entire Gmail thread (falling back to single message)
-   * and verifies that at least one INBOX message exists and EVERY INBOX message carries targetCategoryId
-   * without CATEGORY_PERSONAL. Cleanly distinguishes verification mismatch from API read failure.
-   */
+  function isMessageInPrimary(message) {
+    var headers = (message.payload && message.payload.headers) || [];
+    var rfcMessageId = MailPreprocessor.getHeader(headers, 'Message-ID').trim().replace(/^<|>$/g, '');
+    if (!/^[a-z0-9._+%=/!-]+@[a-z0-9.-]+$/i.test(rfcMessageId)) return false;
+
+    var result = listMessages('category:primary rfc822msgid:' + rfcMessageId, 100, '', ['INBOX']);
+    return result.messages.some(function (match) { return match.id === message.id; });
+  }
+
+  /** Checks exclusive category labels and looks for an Updates message still showing in Primary. */
   function verifyThreadCategory(threadId, messageId, targetCategoryId) {
     var targetId = String(targetCategoryId || '').trim();
     if (!targetId) {
       return { verified: false, status: 'invalid_target', actualCategories: [], inboxCount: 0, error: '' };
     }
     var messages = [];
+    var isUpdates = targetId === 'CATEGORY_UPDATES';
+    var readOptions = isUpdates ? { format: 'metadata', metadataHeaders: ['Message-ID'] } : { format: 'minimal' };
     try {
       if (threadId) {
-        var thread = Gmail.Users.Threads.get('me', String(threadId), { format: 'minimal' });
+        var thread = Gmail.Users.Threads.get('me', String(threadId), readOptions);
         if (thread && Array.isArray(thread.messages) && thread.messages.length > 0) {
           messages = thread.messages;
         }
       }
       if (messages.length === 0 && messageId) {
-        var single = Gmail.Users.Messages.get('me', String(messageId), { format: 'minimal' });
+        var single = Gmail.Users.Messages.get('me', String(messageId), readOptions);
         if (single) messages = [single];
       }
     } catch (readErr) {
@@ -493,13 +500,24 @@ var GmailService = (function () {
       }
     }
 
+    var status = allVerified ? 'verified' : 'mismatch';
+    var error = '';
+    if (allVerified && isUpdates) {
+      try {
+        // Gmail can return CATEGORY_UPDATES while the message still matches its Primary search.
+        if (inboxMessages.some(isMessageInPrimary)) status = 'still_in_primary';
+      } catch (searchError) {
+        status = 'read_error';
+        error = String(searchError && searchError.message ? searchError.message : searchError);
+      }
+    }
     return {
-      verified: allVerified,
-      status: allVerified ? 'verified' : 'mismatch',
+      verified: status === 'verified',
+      status: status,
       actualCategories: Object.keys(actualCatSet),
       inboxCount: inboxMessages.length,
       threadMessageCount: messages.length,
-      error: ''
+      error: error
     };
   }
 

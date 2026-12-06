@@ -1358,3 +1358,62 @@ test('Updates reset failure retries the reset even if rollback restored the targ
   assert.equal(env.state.urlFetchCalls.length, 1);
   assert.equal(env.ctx.StateManager.hasPendingCategoryRetry(messageId), false);
 });
+
+test('Updates label confirmation does not count as a move when Gmail search still finds the message in Primary', () => {
+  const env = setupReadyEnv();
+  const { ctx } = env;
+  const notifications = ctx.ConfigManager.getConfig().labels.find((label) => label.key === 'notifications');
+  const message = env.makeMessage({
+    id: 'm_updates_primary',
+    subject: 'Monthly statement',
+    bodyText: 'Your statement is ready.',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_UPDATES']
+  });
+  message.payload.headers.push({ name: 'Message-ID', value: '<statement@example.com>' });
+  env.state.urlFetchHandler = () => ({
+    statusCode: 200,
+    body: { choices: [{ message: { content: JSON.stringify({
+      label_ids: [notifications.gmailLabelId],
+      priority: 'normal',
+      requires_action: false,
+      requires_reply: false,
+      requires_attention: false,
+      uncertain: false,
+      reason: 'Routine statement'
+    }) } }] }
+  });
+  let stillInPrimary = true;
+  const listMessages = ctx.Gmail.Users.Messages.list;
+  ctx.Gmail.Users.Messages.list = (user, opts) => {
+    if (!opts.q) return listMessages(user, opts);
+    assert.equal(opts.q, 'category:primary rfc822msgid:statement@example.com');
+    assert.deepEqual(Array.from(opts.labelIds), ['INBOX']);
+    return { messages: stillInPrimary ? [{ id: message.id }] : [] };
+  };
+
+  const result = ctx.Scheduler.processSingleMessage(message.id);
+  assert.equal(result.status, 'classified');
+  assert.equal(result.targetGmailCategory, 'CATEGORY_UPDATES');
+  assert.equal(result.appliedGmailCategory, '');
+  assert.equal(result.categoryVerifyStatus, 'still_in_primary');
+  assert.equal(ctx.StateManager.hasPendingCategoryRetry(message.id), false);
+  assert.equal(ctx.StateManager.isCategoryResetDone(message.id), false);
+  assert.ok(message.labelIds.includes('CATEGORY_UPDATES'));
+
+  // A marker from an older deployment only confirms the system label.
+  ctx.StateManager.markCategoryResetDone(message.id, {
+    targetCategory: 'CATEGORY_UPDATES',
+    threadMessageCount: 1
+  });
+  const sync = ctx.Scheduler.syncLabeledEmailsToGmailCategories({ gmailLabelId: notifications.gmailLabelId });
+  assert.equal(sync.alreadyInTargetTab, false);
+  assert.equal(sync.stillInPrimary, 1);
+  assert.equal(sync.moved, 0);
+
+  const resync = ctx.Scheduler.resyncSingleMessageCategory(message.id, { targetCategory: 'CATEGORY_UPDATES' });
+  assert.equal(resync.status, 'still_in_primary');
+  assert.equal(ctx.StateManager.hasPendingCategoryRetry(message.id), false);
+
+  stillInPrimary = false;
+  assert.equal(ctx.GmailService.verifyThreadCategory(message.threadId, message.id, 'CATEGORY_UPDATES').verified, true);
+});

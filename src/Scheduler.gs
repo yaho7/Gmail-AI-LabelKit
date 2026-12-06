@@ -585,6 +585,9 @@ var Scheduler = (function () {
               threadMessageCount: verifyRes.threadMessageCount || 0
             });
             StateManager.removeCategoryRetry(messageId);
+          } else if (categoryVerifyStatus === 'still_in_primary') {
+            resolution.appliedGmailCategory = '';
+            StateManager.removeCategoryRetry(messageId);
           } else if (verifyRes.status === 'read_error') {
             // Unverified read failure MUST NOT report appliedGmailCategory as succeeded
             resolution.appliedGmailCategory = '';
@@ -1547,6 +1550,7 @@ var Scheduler = (function () {
       var skipped = 0;
       var skippedConflict = 0;
       var unchangedByGmail = 0;
+      var stillInPrimary = 0;
       var fetchErrors = 0;
       var alreadyVerifiedCount = 0;
       var sampleVerifiedCategory = '';
@@ -1703,6 +1707,22 @@ var Scheduler = (function () {
                 var singleCats = liveIds.filter(function (c) { return allCategories.indexOf(c) !== -1; });
                 skipVerified = singleCats.length === 1 && singleCats[0] === targetCat;
               }
+              if (skipVerified && targetCat === 'CATEGORY_UPDATES') {
+                var tabVerify = GmailService.verifyThreadCategory(liveMsg.threadId || '', mid, targetCat);
+                if (tabVerify.status === 'still_in_primary') {
+                  checked++;
+                  stillInPrimary++;
+                  if (!effectiveDryRun) StateManager.removeCategoryRetry(mid);
+                  continue;
+                }
+                if (tabVerify.status === 'read_error') {
+                  checked++;
+                  fetchErrors++;
+                  skipped++;
+                  continue;
+                }
+                skipVerified = tabVerify.verified;
+              }
               if (skipVerified) {
                 alreadyVerifiedCount++;
                 if (!sampleVerifiedCategory) sampleVerifiedCategory = targetCat;
@@ -1812,6 +1832,11 @@ var Scheduler = (function () {
 
               // Re-read FINAL thread state AFTER all modify calls; ONLY mark versioned reset done when verified!
               var syncVerify = GmailService.verifyThreadCategory(liveMsg.threadId || '', mid, targetCat);
+              if (syncVerify.status === 'still_in_primary') {
+                stillInPrimary++;
+                StateManager.removeCategoryRetry(mid);
+                continue;
+              }
               if (syncVerify.status === 'read_error') {
                 StateManager.scheduleCategoryRetry(mid, liveMsg.threadId || '', targetCat, syncVerify.error || 'read_error');
                 AppLogger.warn('gmail_category_verify_read_failed', {
@@ -1869,6 +1894,7 @@ var Scheduler = (function () {
         skipped === 0 &&
         skippedConflict === 0 &&
         unchangedByGmail === 0 &&
+        stillInPrimary === 0 &&
         fetchErrors === 0 &&
         alreadyVerifiedCount > 0
       );
@@ -1879,6 +1905,7 @@ var Scheduler = (function () {
         reason: 'moved=' + moved + ', skipped=' + skipped + ', conflict=' + skippedConflict +
           (fetchErrors > 0 ? ', fetch_errors=' + fetchErrors : '') +
           (unchangedByGmail > 0 ? ', gmail_unchanged=' + unchangedByGmail : '') +
+          (stillInPrimary > 0 ? ', still_in_primary=' + stillInPrimary : '') +
           (alreadyInTargetTab ? ', already_in_tab=' + sampleTargetCategory : ''),
         tokens: 0,
         usageSource: 'local',
@@ -1895,6 +1922,7 @@ var Scheduler = (function () {
         skippedConflict: skippedConflict,
         fetchErrors: fetchErrors,
         unchangedByGmail: unchangedByGmail,
+        stillInPrimary: stillInPrimary,
         alreadyInTargetTab: alreadyInTargetTab,
         sampleTargetCategory: sampleTargetCategory,
         hasMore: hasMore,
@@ -2180,7 +2208,12 @@ var Scheduler = (function () {
         };
       }
 
-      StateManager.scheduleCategoryRetry(messageId, liveMsg.threadId || '', targetCat, verifyRes.error || verifyRes.status, nowMs);
+      var stillInPrimary = verifyRes.status === 'still_in_primary';
+      if (stillInPrimary) {
+        StateManager.removeCategoryRetry(messageId);
+      } else {
+        StateManager.scheduleCategoryRetry(messageId, liveMsg.threadId || '', targetCat, verifyRes.error || verifyRes.status, nowMs);
+      }
       AppLogger.warn('category_resync_unverified', {
         messageId: messageId,
         outcome: 'category_resync_' + verifyRes.status,
@@ -2192,7 +2225,7 @@ var Scheduler = (function () {
       return {
         ok: false,
         verified: false,
-        cancelled: false,
+        cancelled: stillInPrimary,
         status: verifyRes.status,
         targetGmailCategory: targetCat,
         appliedGmailCategory: '',
