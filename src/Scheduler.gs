@@ -575,8 +575,10 @@ var Scheduler = (function () {
             intendedGmailCategory
           );
           actualGmailCategories = Array.isArray(verifyRes.actualCategories) ? verifyRes.actualCategories : [];
-          categoryVerifyStatus = categoryWriteFailed && !verifyRes.verified ? 'write_error' : verifyRes.status;
-          if (verifyRes.verified) {
+          // A failed reset may have restored the same target label during rollback.
+          var categoryVerified = verifyRes.verified && !(categoryWriteFailed && resolution.needsTwoStepCategoryReset);
+          categoryVerifyStatus = categoryWriteFailed && !categoryVerified ? 'write_error' : verifyRes.status;
+          if (categoryVerified) {
             StateManager.markCategoryResetDone(messageId, {
               threadId: liveMsg && liveMsg.threadId ? liveMsg.threadId : '',
               targetCategory: intendedGmailCategory,
@@ -622,7 +624,7 @@ var Scheduler = (function () {
               categoryVerifyStatus: categoryVerifyStatus,
               reason: 'wanted=' + intendedGmailCategory + ', actual=' + actualStr + ', status=' + categoryVerifyStatus
             });
-            resolution.gmailCategoryNote = 'gmail_unchanged:' + actualStr;
+            if (!categoryWriteFailed) resolution.gmailCategoryNote = 'gmail_unchanged:' + actualStr;
             resolution.appliedGmailCategory = '';
           }
         }
@@ -2110,6 +2112,7 @@ var Scheduler = (function () {
       var prevCats = liveIds.filter(function (id) { return allCategories.indexOf(id) !== -1; });
       var removeCats = allCategories.filter(function (c) { return c !== targetCat; });
       var alreadyTaggedOnly = liveIds.indexOf(targetCat) !== -1 && liveIds.indexOf('CATEGORY_PERSONAL') === -1;
+      var retryUpdatesReset = targetCat === 'CATEGORY_UPDATES' && prevCats.length === 1 && alreadyTaggedOnly;
 
       if (effectiveDryRun) {
         return {
@@ -2124,8 +2127,8 @@ var Scheduler = (function () {
       }
 
       try {
-        // Automated retries default to single-call atomic swap; 2-step reset is reserved for explicit manual repair
-        if (alreadyTaggedOnly && !opts.fromRetryQueue && opts.allowTwoStepRepair !== false) {
+        // Reapply an existing Updates label on retry so a rolled-back reset can be completed.
+        if (alreadyTaggedOnly && (!opts.fromRetryQueue || retryUpdatesReset) && opts.allowTwoStepRepair !== false) {
           GmailService.reassignCategoryTwoStep(messageId, liveMsg.threadId || '', targetCat, prevCats);
         } else {
           GmailService.modifyMessage(messageId, [targetCat], removeCats);

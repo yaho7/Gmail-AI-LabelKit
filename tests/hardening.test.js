@@ -1260,3 +1260,101 @@ test('H20: Post-mutation thread verification catches partial inconsistency, writ
   assert.equal(latestLog.targetGmailCategory, 'CATEGORY_UPDATES');
   assert.equal(latestLog.categoryVerifyStatus, 'verified');
 });
+
+test('Updates fallback reapplies an existing Updates category for safe bound and AI-only matches', () => {
+  const env = setupReadyEnv();
+  const cfg = env.ctx.ConfigManager.getConfig();
+  const notifications = cfg.labels.find((label) => label.key === 'notifications');
+
+  for (const scenario of [
+    { id: 'bound', labelIds: [notifications.gmailLabelId], aiCategory: '', shouldReset: true },
+    { id: 'ai_only', labelIds: [], aiCategory: 'CATEGORY_UPDATES', shouldReset: true },
+    { id: 'needs_action', labelIds: [notifications.gmailLabelId], requiresAction: true, shouldReset: false }
+  ]) {
+    env.state.urlFetchHandler = () => ({
+      statusCode: 200,
+      body: { choices: [{ message: { content: JSON.stringify({
+        label_ids: scenario.labelIds,
+        gmail_category: scenario.aiCategory || '',
+        priority: 'normal',
+        requires_action: Boolean(scenario.requiresAction),
+        requires_reply: false,
+        requires_attention: false,
+        uncertain: false,
+        reason: 'System update'
+      }) } }] }
+    });
+    const threadId = 'th_updates_' + scenario.id;
+    env.makeMessage({
+      id: scenario.id,
+      threadId,
+      subject: 'System update',
+      bodyText: 'Your weekly account summary is available.',
+      labelIds: ['INBOX', 'UNREAD', 'CATEGORY_UPDATES']
+    });
+
+    const result = env.ctx.Scheduler.processSingleMessage(scenario.id);
+    assert.equal(result.status, 'classified');
+    assert.equal(result.appliedGmailCategory, scenario.shouldReset ? 'CATEGORY_UPDATES' : '', scenario.id);
+    const calls = (env.state.threadModifyCalls || []).filter((call) => call.threadId === threadId);
+    if (scenario.shouldReset) {
+      assert.equal(result.categoryVerifyStatus, 'verified');
+      assert.equal(calls.length, 2);
+      assert.ok(calls[0].removeLabelIds.includes('CATEGORY_UPDATES'));
+      assert.deepEqual(Array.from(calls[1].addLabelIds), ['CATEGORY_UPDATES']);
+    } else {
+      assert.equal(result.gmailCategoryNote, 'blocked_by_safety');
+      assert.equal(calls.length, 0);
+    }
+    assert.ok(env.state.messages[scenario.id].labelIds.includes('INBOX'));
+    assert.ok(env.state.messages[scenario.id].labelIds.includes('UNREAD'));
+  }
+});
+
+test('Updates reset failure retries the reset even if rollback restored the target label', () => {
+  const env = setupReadyEnv();
+  const notifications = env.ctx.ConfigManager.getConfig().labels.find((label) => label.key === 'notifications');
+  const messageId = 'm_updates_retry';
+  env.state.urlFetchHandler = () => ({
+    statusCode: 200,
+    body: { choices: [{ message: { content: JSON.stringify({
+      label_ids: [notifications.gmailLabelId],
+      priority: 'normal',
+      requires_action: false,
+      requires_reply: false,
+      requires_attention: false,
+      uncertain: false,
+      reason: 'Routine update'
+    }) } }] }
+  });
+  env.makeMessage({
+    id: messageId,
+    subject: 'Monthly statement',
+    bodyText: 'Your statement is ready.',
+    labelIds: ['INBOX', 'UNREAD', 'CATEGORY_UPDATES']
+  });
+  env.state.threadModifyHandler = (body, threadId) => {
+    if (body.addLabelIds) throw new Error('503 adding the category');
+    env.state.messages[messageId].labelIds = env.state.messages[messageId].labelIds
+      .filter((id) => !body.removeLabelIds.includes(id));
+    return { id: threadId };
+  };
+
+  const nowMs = Date.now();
+  const result = env.ctx.Scheduler.processSingleMessage(messageId, { nowMs });
+  assert.equal(result.categoryVerifyStatus, 'write_error');
+  assert.equal(result.appliedGmailCategory, '');
+  assert.ok(env.state.messages[messageId].labelIds.includes('CATEGORY_UPDATES'));
+  assert.equal(env.ctx.StateManager.isCategoryResetDone(messageId), false);
+  assert.equal(env.ctx.StateManager.hasPendingCategoryRetry(messageId), true);
+
+  env.state.threadModifyHandler = null;
+  env.state.threadModifyCalls = [];
+  const retries = env.ctx.Scheduler.processDueCategoryRetries({ nowMs: nowMs + 20 * 60 * 1000 });
+  assert.equal(retries.succeeded, 1);
+  assert.equal(env.state.threadModifyCalls.length, 2);
+  assert.ok(env.state.threadModifyCalls[0].removeLabelIds.includes('CATEGORY_UPDATES'));
+  assert.deepEqual(Array.from(env.state.threadModifyCalls[1].addLabelIds), ['CATEGORY_UPDATES']);
+  assert.equal(env.state.urlFetchCalls.length, 1);
+  assert.equal(env.ctx.StateManager.hasPendingCategoryRetry(messageId), false);
+});

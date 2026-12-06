@@ -267,8 +267,8 @@ var GmailService = (function () {
   }
 
   /**
-   * Two-step category reassignment (Nuke & Pave) used ONLY as an explicit repair mechanism
-   * when an email already carries a CATEGORY_* label yet remains visually stuck in Primary.
+   * Removes and reapplies a category when the target label is already present
+   * but the message may still be displayed in Primary.
    * Captures previous categories and attempts best-effort rollback if Step 2 fails.
    */
   function reassignCategoryTwoStep(messageId, threadId, targetCategoryId, previousCategories) {

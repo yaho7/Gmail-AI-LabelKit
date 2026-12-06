@@ -95,6 +95,11 @@ var RuleEngine = (function () {
 
     var isManual = Boolean(opts && opts.isManual);
     var hasPrimary = liveLabelIds.indexOf('CATEGORY_PERSONAL') !== -1;
+    // Updates can surface in Primary even when its system label is already present.
+    var canResetUpdates = !hasPrimary && liveLabelIds.indexOf('CATEGORY_UPDATES') !== -1 &&
+      !FALLBACK_GMAIL_CATEGORIES.some(function (id) {
+        return id !== 'CATEGORY_UPDATES' && liveLabelIds.indexOf(id) !== -1;
+      });
     var configs = Array.isArray(matchedConfigs) ? matchedConfigs : [];
 
     // Priority 1: Explicit per-label Gmail category bindings (order-independent set evaluation!)
@@ -124,6 +129,7 @@ var RuleEngine = (function () {
           return '';
         }
         var target = distinctBoundCats[0];
+        if (target === 'CATEGORY_UPDATES' && canResetUpdates) return target;
         if (liveLabelIds.indexOf(target) !== -1 && !hasPrimary && !isManual) {
           return '';
         }
@@ -138,10 +144,9 @@ var RuleEngine = (function () {
       ? classification.gmail_category.trim().toUpperCase()
       : '';
     if (!aiCat || activeTabs.indexOf(aiCat) === -1) return '';
-    if (liveLabelIds.indexOf(aiCat) !== -1 && !hasPrimary && !isManual) return '';
 
-    // Avoid bouncing an email already sitting in a different enabled non-Primary tab unless it is in Primary or manually triggered
-    if (!isManual && !hasPrimary) {
+    // Skip already categorized mail, with an exception for resetting an existing Updates label.
+    if (!isManual && !hasPrimary && !(aiCat === 'CATEGORY_UPDATES' && canResetUpdates)) {
       for (var t = 0; t < activeTabs.length; t++) {
         if (liveLabelIds.indexOf(activeTabs[t]) !== -1) {
           return '';
@@ -531,7 +536,7 @@ var RuleEngine = (function () {
       if (desiredCat) {
         var activeTabsForNote = getActiveGmailCategoryTabs(config);
         var hasPrimaryForNote = liveLabelIds.indexOf('CATEGORY_PERSONAL') !== -1;
-        if (liveLabelIds.indexOf(desiredCat) !== -1 && !hasPrimaryForNote) {
+        if (desiredCat !== 'CATEGORY_UPDATES' && liveLabelIds.indexOf(desiredCat) !== -1 && !hasPrimaryForNote) {
           gmailCategoryNote = 'already_in_tab:' + desiredCat;
         } else if (hasBlockingProtectionForCategory(protectionReasons)) {
           gmailCategoryNote = 'blocked_by_safety';
